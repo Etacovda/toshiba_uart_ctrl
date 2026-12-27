@@ -10,6 +10,7 @@
 - New text sensor `status`: Cooling, Heating, Heating (backup element), Heating hot water, Heating hot water (element), Idle (cooling on), Idle (heating on), Idle (hot water on), Off, Starting, Not responding.
 
 - Validated on a PC (10 test runs) and compiled for the ESP8266 with ESPHome 2026.12.2.
+- Installed on the controller on 2026-12-28; readings correct in the first minute. Pressing the switches on it not yet tried.
 
 ## 1.1.0, 2026-12-28
 
