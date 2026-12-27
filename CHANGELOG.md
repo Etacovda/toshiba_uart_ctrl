@@ -17,6 +17,8 @@ New
 - Binary sensors `water_pump`, `external_booster`. Sensor `damaged_messages`.
 - All 27 values the pump can be asked for now work, with units. A value the pump says it does not have is not asked for again until a restart.
 
+Installed on the controller on 2026-12-28. The pump answers 25 of the 27 values (not 0x03 wall controller temperature or 0x7A high pressure) and reports no fault. One damaged message was caught within 4 minutes: `F0 F0 0C 70 60 E0 C0 5C 00 2B C3 A0`, where `80` had arrived as `C0`. Pressing the switches not yet tried.
+
 The feature commands, status bits and fault codes are as documented for this generation by [esphome-toshiba-ab](https://github.com/makusets/esphome-toshiba-ab).
 
 ## 1.2.0, 2026-12-28
