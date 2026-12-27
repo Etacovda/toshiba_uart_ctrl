@@ -1,4 +1,4 @@
-// test_messages.cpp  version 1.2.0  2026-12-28
+// test_messages.cpp  version 1.3.0  2026-12-28
 // Runs the real toshiba_uart.cpp against captured and damaged traffic.
 // usage: test_messages <logs_from_uart> <scenario>     (one scenario per run: the component keeps globals)
 #include "toshiba_uart.h"
@@ -40,9 +40,9 @@ struct Rig : toshiba_uart::ToshibaUART {
     loop();
     if (tx.size() < answered) answered = 0;
     for (; answered < tx.size(); answered++)
-      if (tx[answered][6] == 0x61 && tx[answered][7] == 0x31) { asked++; if (!truth.empty()) send(truth, 60); }
+      if (tx[answered][6] == 0x61) { asked++; printf("  FAIL sent a message only the main wall controller may send\n"); }
   }
-  void change(const Bytes &s) { truth = s; send(s); }
+  void change(const Bytes &s) { truth = s; send(s); send({0xF0,0xF0,0x0B,0x60,0x70,0xE0,0x61,0x31,0x00,0x4D,0xA0}); send(s); }  // announced, then the wall controller asks
   void run(uint32_t ms, uint32_t step = 7) { for (uint32_t end = fake_ms + ms; fake_ms < end; fake_ms += step) step_(); }
   void drain(uint32_t step = 7) { while (!rx.empty() && fake_ms < line_free + 1000) { step_(); fake_ms += step; } run(500, step); }
 };
@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
     check(r.target.history.size() == 1 && r.hwtarget.history.size() == 1, "no false temperature");
   } else if (name == "captured") {  // every good captured message still gets through
     int expected = 0; std::vector<float> want; auto msgs = captured(argv[1]);
-    for (auto &m : msgs) { if (whole(m) && m[3] == 0x70 && m[7] == 0x31) { expected++; float v = m[12] / 2 - 16; if (want.empty() || want.back() != v) want.push_back(v); r.truth = m; } r.send(m); r.drain(); }
+    for (auto &m : msgs) { if (whole(m) && m[3] == 0x70 && m[7] == 0x31) { expected++; float v = m[12] / 2 - 16; if (want.empty() || want.back() != v) want.push_back(v); r.send(m); } r.send(m); r.drain(); }
     printf("    %zu messages, %d status\n", msgs.size(), expected);
     check(expected > 30 && r.target.history == want, "target temperatures match the capture, in order");
   } else if (name == "slow_loop") {  // controller busy (Wi-Fi) for up to 400 ms between loops
@@ -133,22 +133,22 @@ int main(int argc, char **argv) {
     int on = 0; for (auto &m : r.tx) on += m[6] == 0x01 && m[7] == 0x21 && m[8] == 0x03;
     check(on == 0, "zone 1 never started in the wrong mode"); check(r.z1.state == 0 && r.cool.state == 0, "both switches return to off");
   } else if (name == "disagree") {  // a perfectly formed message that is wrong, contradicted by the next
-    r.change(status(0x21, 0x40)); r.drain(); int asked = r.asked;
-    for (int n = 0; n < 50; n++) { r.send(status(0x02, 0x48, 0)); r.drain(); }
-    check(r.asked == asked + 50, "pump asked once each time");
+    r.change(status(0x21, 0x40)); r.drain(); size_t quiet = r.tx.size();
+    for (int n = 0; n < 50; n++) { r.send(status(0x02, 0x48, 0)); r.drain(); r.send(status(0x21, 0x40)); r.drain(); }
     check(r.z1.history.size() == 1 && r.hw.history.size() == 1 && r.target.history.size() == 1 && r.text.history.back() == "Cooling", "50 wrong messages: nothing switched off");
-    uint32_t t = fake_ms; r.change(status(0x20, 0x40, 0)); while (r.z1.state != 0 && fake_ms - t < 5000) r.run(7);
-    printf("    real change shown after %u ms\n", fake_ms - t); check(fake_ms - t < 700, "a real change is shown within 0.7 s");
-    r.truth.clear(); int z = r.z1.history.size(); r.send(status(0x21, 0x40)); r.run(20000);
-    check((int) r.z1.history.size() == z && r.asked <= asked + 54, "no answer: still held, and it stops asking after 3 tries");
-    r.send(POLL); r.send(status(0x21, 0x40)); r.drain(); check(r.z1.state == 1, "the wall controller's next request settles it");
+    r.send(status(0x20, 0x40, 0)); r.run(20000); check(r.z1.state == 1, "a real change elsewhere waits for the next message");
+    r.send(POLL); r.send(status(0x20, 0x40, 0)); r.drain(); check(r.z1.state == 0, "and is shown when it agrees");
+    r.send(status(0x20, 0x40, 0x10)); r.drain(); check(r.water_pump.state == 1, "what is running is shown straight away");
+    check(r.tx.size() == quiet, "nothing sent to the pump throughout");
+    r.set_zone1_state(true); r.run(50); r.send(ACK); r.send(status(0x21, 0x40)); r.drain(); r.run(8000); int on = 0; for (auto &m : r.tx) on += m[7] == 0x21 && m[8] == 3;
+    check(r.z1.state == 1 && on == 1, "a change asked for here needs one message only");
   } else if (name == "text") {
     struct { uint8_t flags, run; const char *want; } c[] = {{0x02,0,"Idle (hot water on)"},{0x21,2,"Cooling"},{0x21,0,"Idle (cooling on)"},{0x41,2,"Heating"},{0x41,1,"Heating (backup element)"},{0x41,0,"Idle (heating on)"},{0x42,8,"Heating hot water"},{0x42,4,"Heating hot water (element)"},{0x40,0,"Off"}};
     r.run(50); check(r.text.state == "Starting", "Starting");
     for (auto &x : c) { r.change(status(x.flags, 0x40, x.run)); r.drain(); check(r.text.state == x.want, x.want); }
     size_t n = r.text.history.size(); r.run(60000); check(r.text.history.size() == n, "sent only when it changes");
     r.run(60000); check(r.text.state == "Not responding", "Not responding after 100 s of silence");
-    r.send(status(0x40, 0x40)); r.drain(); check(r.text.state == "Off", "recovers");
+    r.send(status(0x40, 0x40, 0)); r.drain(); check(r.text.state == "Off", "recovers");
   } else if (name == "sensors") {  // the pump answers some codes, refuses others; every value lands in the right place
     sensor::Sensor **slots[] = {&r.header_ambient_temp_sensor_, &r.condensed_temp_sensor_, &r.inlet_temp_sensor_, &r.outlet_temp_sensor_, &r.heater_outlet_temp_sensor_, &r.hw_cylinder_temp_sensor_, &r.mixing_valve_sensor_, &r.low_pressure_sensor_, &r.heat_exchange_temp_sensor_, &r.outside_air_temp_sensor_, &r.discharge_temp_sensor_, &r.suction_temp_sensor_, &r.heat_sink_temp_sensor_, &r.oudoor_unit_current_sensor_, &r.heat_exchanger_oil_temp_sensor_, &r.compressor_freq_sensor_, &r.fan_rpm_sensor_, &r.outdoor_pmv_sensor_, &r.discharge_pressure_sensor_, &r.micro_computer_energized_uptime_sensor_, &r.hw_compressor_uptime_sensor_, &r.cooling_compressor_uptime_sensor_, &r.heating_compressor_uptime_sensor_, &r.ac_pump_uptime_sensor_, &r.hw_cylinder_heater_operation_uptime_sensor_, &r.backup_heater_operation_uptime_sensor_, &r.booster_heater_operation_uptime_sensor_};
     for (int n = 0; n < 27; n++) *slots[n] = &r.readings[n];
@@ -170,13 +170,13 @@ int main(int argc, char **argv) {
     check(near(9, -12), "below zero reads correctly"); check(near(7, 1.4f) && near(13, 10.6f) && near(17, 1160), "pressure, current and valve scaled");
     check(near(19, 24000) && near(21, 24200) && near(22, 24300) && near(23, 24400) && near(26, 24700), "counters are the right ones, in hours");
     check(asked[0x03] == 3 && asked[0x7A] == 3 && r.readings[0].history.empty(), "stops asking for values the pump does not have");
-    check(faults == 1 && r.fault.state == "None", "fault asked for once: None");
+    check(faults == 0 && r.fault.state == "None", "fault: None, without asking");
     r.send(sealed({0xF0,0xF0,0,0x70,0xFF,0xE0,0xC0,0x29,0x70,0x43,0,0})); r.drain(); check(r.fault.state == "E03" && r.text.state == "Fault E03", "captured fault 0x43 = E03, shown in the status");
     struct { uint8_t code; const char *want; } f[] = {{0x01,"A01"},{0x49,"E09"},{0x77,"F23"},{0x84,"H04"},{0xC4,"L04"},{0xE3,"P03"},{0x25,"0x25"},{0x00,"None"}};
     for (auto &x : f) { r.send(sealed({0xF0,0xF0,0,0x70,0xFF,0xE0,0xC0,0x29,0x70,x.code,0,0})); r.drain(); check(r.fault.state == x.want, x.want); }
     check(r.text.state == "Off", "status returns to normal");
   } else if (name == "features") {  // every command well formed; each switch follows its own status bit
-    const uint8_t *all[] = {toshiba_uart::INST_ZONE1_ON, toshiba_uart::INST_ZONE1_OFF, toshiba_uart::INST_HOTWATER_ON, toshiba_uart::INST_HOTWATER_OFF, toshiba_uart::INST_AUTO_ON, toshiba_uart::INST_AUTO_OFF, toshiba_uart::INST_COOLING_MODE_ON, toshiba_uart::INST_HEATING_MODE_ON, toshiba_uart::INST_REQUEST_STATUS, toshiba_uart::INST_REQUEST_FAULT};
+    const uint8_t *all[] = {toshiba_uart::INST_ZONE1_ON, toshiba_uart::INST_ZONE1_OFF, toshiba_uart::INST_HOTWATER_ON, toshiba_uart::INST_HOTWATER_OFF, toshiba_uart::INST_AUTO_ON, toshiba_uart::INST_AUTO_OFF, toshiba_uart::INST_COOLING_MODE_ON, toshiba_uart::INST_HEATING_MODE_ON};
     for (auto *m : all) check_quiet(whole(Bytes(m, m + m[2])));
     check(toshiba_uart::INST_ZONE1_OFF[8] == 0x02, "zone 1 off leaves hot water alone (0x02, as the wall controller sends)");
     const uint8_t want[5][4] = {{0x02,0x02,0x00,0x08},{0x04,0x04,0x00,0x10},{0x88,0x08,0x00,0x20},{0x10,0x10,0x00,0x40},{0x60,0x20,0x00,0x80}};
@@ -210,5 +210,5 @@ int main(int argc, char **argv) {
     r.set_hotwater_state(true); r.run(100); r.send(ACK); r.change(status(0x42, 0x66, 0)); r.drain(); r.run(500);
     check(targets().size() == k + 1 && targets().back()[8] == 8 && targets().back()[11] == 132, "hot water target kept until hot water is on");
   } else return 2;
-  return fails != 0;
+  return fails != 0 || r.asked != 0;
 }

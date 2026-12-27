@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.1, 2026-12-28
+
+- Fixes fault E09 (two main wall controllers) caused by 1.2.0 and 1.3.0. They sent `E0:61:31` to confirm changes and `E0:61:29` to ask for the fault code. Only the main wall controller sends `E0:61` messages, so it reported a second one. The fault cycled the water pump, which was another change to confirm, so it repeated. Neither message is sent any more.
+- An unexpected change to a switch is shown when the next status message agrees, within 30 s. A change asked for from Home Assistant needs only one message. Temperatures and what is running are shown straight away.
+- `fault` starts as None and follows the pump's announcements.
+
 ## 1.3.0, 2026-12-28
 
 Fixed

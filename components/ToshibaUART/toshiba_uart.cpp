@@ -1,4 +1,4 @@
-// toshiba_uart.cpp  version 1.3.0  2026-12-28
+// toshiba_uart.cpp  version 1.3.1  2026-12-28
 #include "esphome/core/log.h"
 #include "toshiba_uart.h"
 #include <cstring>
@@ -79,18 +79,13 @@ uint32_t rejected_logged = 0;
 const uint8_t MIN_STATUS_LENGTH = 15;
 const uint8_t MIN_SENSOR_LENGTH = 12;
 
-// The five status bytes for the switches, what is running and both targets.
-// A message that differs from what is shown is held until the next one agrees with it.
-const uint8_t STATE_BYTES = 5;
+// The two status bytes that hold the switches. An unexpected change in them is held until the next
+// status message agrees: up to 30 s, when the wall controller next asks. The pump is not asked from here.
+const uint8_t STATE_BYTES = 2;
 uint8_t shown_state[STATE_BYTES];
 bool shown_state_known = false;
 uint8_t held_state[STATE_BYTES];
 bool state_held = false;
-uint32_t held_time = 0;           // when it was held, then when the pump was last asked
-uint8_t confirm_requests = 0;
-const uint32_t CONFIRM_FIRST_MS = 150;    // let the pump finish what it is sending
-const uint32_t CONFIRM_RETRY_MS = 1000;
-const uint8_t CONFIRM_MAX_REQUESTS = 3;   // after that the wall controller's own 30 s request decides
 
 uint32_t last_pump_time = 0;
 const uint32_t PUMP_TIMEOUT_MS = 100000;  // it normally sends something every 5 s
@@ -136,7 +131,6 @@ bool antibacteria;
 
 char fault_text[8] = "";                // empty until the pump has said
 bool fault_active = false;
-bool fault_requested = false;
 
 // A switch keeps showing what was asked for until the pump confirms it. Messages that still give the
 // old state do not turn it back; the command is sent again, and only after the last try does the
@@ -238,7 +232,7 @@ bool ToshibaUART::check_switch(SwitchRequest &request, bool actual) {
       request.pending = false;
       return false;
     }
-    if (since < SWITCH_RETRY_MS || state_held)
+    if (since < SWITCH_RETRY_MS)
       return false;
     if (request.retries >= SWITCH_MAX_RETRIES) {
       ESP_LOGE(TAG, "%s: pump did not switch after %d tries, giving up", request.name, request.retries + 1);
@@ -288,15 +282,8 @@ void ToshibaUART::update() {
     this->damaged_messages_sensor_->publish_state(damaged_shown);
   }
 #endif
-  if (command_pending || state_held)
+  if (command_pending)
     return;  // switching comes first
-  if (shown_state_known && !fault_requested) {
-    fault_requested = true;
-    this->write_array(INST_REQUEST_FAULT, sizeof(INST_REQUEST_FAULT));
-    this->flush();
-    return;
-  }
-
   bool counter = ++updates_since_counter >= 10;
   if (counter)
     updates_since_counter = 0;
@@ -348,8 +335,6 @@ void ToshibaUART::send_zone1_target() {
 }
 
 void ToshibaUART::check_targets() {
-  if (state_held)
-    return;
   if (wanted_zone1_target_temp != 0 && zone1_active && !zone1_request.pending && !cooling_request.pending) {
     float value = wanted_zone1_target_temp;
     wanted_zone1_target_temp = 0;
@@ -585,37 +570,37 @@ void ToshibaUART::publish_states() {
 #endif
 }
 
-// True when this state may be shown: it is what is shown already, or the second message in a row to say so.
+// True when every switch that differs from what is shown was asked for from here.
+bool ToshibaUART::change_expected(const uint8_t *state) {
+  uint8_t differs[STATE_BYTES] = {uint8_t(state[0] ^ shown_state[0]), uint8_t(state[1] ^ shown_state[1])};
+  auto allow = [&](const SwitchRequest &request, uint8_t byte, uint8_t bit, uint8_t also = 0) {
+    if (request.pending && request.sent && request.target == ((state[byte] & bit) != 0))
+      differs[byte] &= ~(bit | also);
+  };
+  allow(zone1_request, 0, 0x01);
+  allow(hotwater_request, 0, 0x02);
+  allow(cooling_request, 0, 0x20, 0x40);
+  allow(auto_request, 1, 0x04);
+  for (uint8_t n = 0; n < FEATURE_COUNT; n++)
+    allow(feature_requests[n], 1, 0x08 << n);
+  return differs[0] == 0 && differs[1] == 0;
+}
+
+// True when this state may be shown: nothing switched, a change asked for here, or the second message to say so.
 bool ToshibaUART::status_confirmed(const uint8_t *state) {
-  const bool same = shown_state_known && memcmp(state, shown_state, STATE_BYTES) == 0;
   const bool agrees = state_held && memcmp(state, held_state, STATE_BYTES) == 0;
-  if (shown_state_known && !same && !agrees) {
-    ESP_LOGD(TAG, "New state %02X %02X %02X %02X %02X, asking the pump to confirm", state[0], state[1], state[2], state[3], state[4]);
+  if (shown_state_known && !agrees && !change_expected(state)) {
+    ESP_LOGD(TAG, "Unexpected state %02X %02X, waiting for the next message to agree", state[0], state[1]);
     memcpy(held_state, state, STATE_BYTES);
     state_held = true;
-    held_time = millis();
-    confirm_requests = 0;
     return false;
   }
-  if (same && state_held)
-    ESP_LOGW(TAG, "Ignored a state the pump did not confirm: %02X %02X %02X %02X %02X", held_state[0], held_state[1], held_state[2], held_state[3], held_state[4]);
+  if (state_held && !agrees)
+    ESP_LOGW(TAG, "Ignored a state the next message did not agree with: %02X %02X", held_state[0], held_state[1]);
   state_held = false;
   shown_state_known = true;
   memcpy(shown_state, state, STATE_BYTES);
   return true;
-}
-
-void ToshibaUART::request_confirmation() {
-  if (!state_held || command_pending || confirm_requests >= CONFIRM_MAX_REQUESTS)
-    return;
-  const uint32_t now = millis();
-  if (now - held_time < (confirm_requests == 0 ? CONFIRM_FIRST_MS : CONFIRM_RETRY_MS))
-    return;
-  this->write_array(INST_REQUEST_STATUS, sizeof(INST_REQUEST_STATUS));
-  this->flush();
-  last_command_time = now;  // keeps the usual gap before the next command
-  held_time = now;
-  confirm_requests++;
 }
 
 const char *ToshibaUART::status_text() {
@@ -647,6 +632,9 @@ const char *ToshibaUART::status_text() {
 void ToshibaUART::publish_status_text() {
 #ifdef USE_TEXT_SENSOR
   static std::string shown;
+  // Faults are announced, not asked for, so show none until one is.
+  if (shown_state_known && fault_text[0] == 0)
+    handle_fault(0);
   if (this->status_text_sensor_ == nullptr)
     return;
   const char *text = status_text();
@@ -750,7 +738,6 @@ void ToshibaUART::loop() {
   process_command_queue();
 
   read_messages();
-  request_confirmation();
   check_switches();
   check_targets();
   publish_status_text();

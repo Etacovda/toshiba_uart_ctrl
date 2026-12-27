@@ -1,4 +1,4 @@
-// toshiba_uart.h  version 1.3.0  2026-12-28
+// toshiba_uart.h  version 1.3.1  2026-12-28
 #pragma once
 
 #include "esphome/core/component.h"
@@ -33,8 +33,8 @@ const uint8_t  MSG_ID_SECONDARY_REMOTE = 0x61;
 const uint8_t  MSG_ID_PUMP = 0x70;
 const uint8_t  MSG_ID_BROADCAST = 0xFF;
 
-// The question the wall controller asks every 30 s. It changes nothing; the pump answers with its status.
-const uint8_t  INST_REQUEST_STATUS[11] = {0xF0, 0xF0, 0x0B, 0x60, 0x70, 0xE0, 0x61, 0x31, 0x00, 0x4D, 0xA0};
+// Never send E0:61:.. messages. They are the main wall controller's own, and a second sender of them
+// makes it report E09 (two main controllers), which stops the system. Seen 2026-12-28 with 1.2.0 and 1.3.0.
 const uint8_t  INST_ZONE1_ON[11]      = {0xF0, 0xF0, 0x0B, 0x60, 0x70, 0xE0, 0x01, 0x21, 0x03, 0xE0, 0xA0};
 // 0x02 is what the wall controller sends. 0x0A, used before 1.3.0, turned hot water off as well.
 const uint8_t  INST_ZONE1_OFF[11]     = {0xF0, 0xF0, 0x0B, 0x60, 0x70, 0xE0, 0x01, 0x21, 0x02, 0xDF, 0xA0};
@@ -46,9 +46,6 @@ const uint8_t  INST_AUTO_OFF[12]      = {0xF0, 0xF0, 0x0C, 0x60, 0x70, 0xE0, 0x0
 // Uses 0x01:0x22 register with 0x05:0x05 for cooling, 0x06:0x06 for heating
 const uint8_t  INST_COOLING_MODE_ON[12]   = {0xF0, 0xF0, 0x0C, 0x60, 0x70, 0xE0, 0x01, 0x22, 0x05, 0x05, 0xE9, 0xA0};
 const uint8_t  INST_HEATING_MODE_ON[12]   = {0xF0, 0xF0, 0x0C, 0x60, 0x70, 0xE0, 0x01, 0x22, 0x06, 0x06, 0xEB, 0xA0};
-
-// Asks for the current fault code; the pump answers with E0:A0:29.
-const uint8_t  INST_REQUEST_FAULT[10] = {0xF0, 0xF0, 0x0A, 0x60, 0x70, 0xE0, 0x61, 0x29, 0x44, 0xA0};
 
 // Feature commands and status bits as documented for this generation (R410A) by
 // https://github.com/makusets/esphome-toshiba-ab, docs/estia_first_gen_protocol.md
@@ -164,7 +161,7 @@ class ToshibaUART : public uart::UARTDevice, public PollingComponent {
     bool check_switch(SwitchRequest &request, bool actual);
     void check_switches();
     bool status_confirmed(const uint8_t *state);
-    void request_confirmation();
+    bool change_expected(const uint8_t *state);
     const char *status_text();
     void publish_status_text();
     
