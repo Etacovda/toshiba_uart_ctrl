@@ -1,3 +1,4 @@
+# binary_sensor.py  version 1.1.0  2026-12-28
 import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome.components import binary_sensor
@@ -20,7 +21,8 @@ CONF_HEAT_PUMP_ONOFF =     "heat_pump_onoff"
 CONF_HOTWATER_PUMP_HEATING =     "hotwater_pump_heating"
 CONF_HOTWATER_RESISTOR_HEATING =     "hotwater_resistor_heating"
 CONF_HOTWATER_PUMP_ONOFF =     "hotwater_pump_onoff"
-CONF_COOLING_MODE_ONOFF = "cooling_onoff"
+CONF_WATER_PUMP = "water_pump"
+CONF_EXTERNAL_BOOSTER = "external_booster"
 
 TYPES = [
     CONF_PUMP_ONOFF,
@@ -29,8 +31,9 @@ TYPES = [
     CONF_HEAT_PUMP_ONOFF,
     CONF_HOTWATER_PUMP_HEATING,
     CONF_HOTWATER_RESISTOR_HEATING,
-    CONF_HOTWATER_PUMP_ONOFF, 
-    CONF_COOLING_MODE_ONOFF
+    CONF_HOTWATER_PUMP_ONOFF,
+    CONF_WATER_PUMP,
+    CONF_EXTERNAL_BOOSTER,
 ]
 
 CONFIG_SCHEMA = cv.All(
@@ -64,6 +67,12 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_HOTWATER_PUMP_ONOFF): binary_sensor.binary_sensor_schema(
                 icon=ICON_BOILER
 
+            ),
+            cv.Optional(CONF_WATER_PUMP): binary_sensor.binary_sensor_schema(
+                icon="mdi:pump"
+            ),
+            cv.Optional(CONF_EXTERNAL_BOOSTER): binary_sensor.binary_sensor_schema(
+                icon=ICON_RADIATOR
             ),
         }
     ).extend(cv.COMPONENT_SCHEMA)

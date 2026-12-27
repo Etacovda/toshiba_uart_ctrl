@@ -1,15 +1,20 @@
+# sensor.py  version 1.1.0  2026-12-28: units and decimals for every value; counters are in hours
 import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome.components import sensor
 from . import ToshibaUART, CONF_TOSHIBAUART_ID
 from esphome.const import (
-    CONF_TARGET_TEMPERATURE,
     DEVICE_CLASS_TEMPERATURE,
     DEVICE_CLASS_CURRENT,
     UNIT_CELSIUS,
     UNIT_AMPERE,
     DEVICE_CLASS_DURATION,
-    UNIT_SECOND,
+    UNIT_HOUR,
+    UNIT_HERTZ,
+    UNIT_REVOLUTIONS_PER_MINUTE,
+    DEVICE_CLASS_FREQUENCY,
+    DEVICE_CLASS_PRESSURE,
+    STATE_CLASS_MEASUREMENT,
     ICON_TIMER,
     STATE_CLASS_TOTAL_INCREASING,
     ENTITY_CATEGORY_DIAGNOSTIC,
@@ -25,7 +30,6 @@ ICON_THERMOMETER_WATER = "mdi:thermometer-water"
 ICON_HOME_THERMOMETER = "mdi:home-thermometer"
 
 CONF_ZONE1_WATER_TEMP = "zone1_water_temp"
-CONF_HOTWATER_TEMP = "hotwater_temp"
 
 CONF_HEADER_AMBIENT_TEMP    =   "header_ambient_temp"
 CONF_CONDENSED_TEMP =   "condensed_temp"
@@ -54,10 +58,10 @@ CONF_AC_PUMP_UPTIME =   "ac_pump_uptime"
 CONF_HW_CYLINDER_HEATER_OPERATION_UPTIME    =   "hw_cylinder_heater_operation_uptime"
 CONF_BACKUP_HEATER_OPERATION_UPTIME =   "backup_heater_operation_uptime"
 CONF_BOOSTER_HEATER_OPERATION_UPTIME    =   "booster_heater_operation_uptime"
+CONF_DAMAGED_MESSAGES = "damaged_messages"
 
 TYPES = [
     CONF_ZONE1_WATER_TEMP,
-    CONF_HOTWATER_TEMP,
     CONF_HEADER_AMBIENT_TEMP,
     CONF_CONDENSED_TEMP,
     CONF_INLET_TEMP,
@@ -85,157 +89,73 @@ TYPES = [
     CONF_HW_CYLINDER_HEATER_OPERATION_UPTIME,
     CONF_BACKUP_HEATER_OPERATION_UPTIME,
     CONF_BOOSTER_HEATER_OPERATION_UPTIME,
+    CONF_DAMAGED_MESSAGES,
 ]
 
-CONFIG_SCHEMA = cv.All(
-    cv.Schema(
-        {
-            cv.GenerateID(CONF_TOSHIBAUART_ID): cv.use_id(ToshibaUART),
-            cv.Optional(CONF_ZONE1_WATER_TEMP): sensor.sensor_schema(
-                unit_of_measurement=UNIT_CELSIUS,
-                icon=ICON_HOME_THERMOMETER,
-                accuracy_decimals=0,
-                device_class=DEVICE_CLASS_TEMPERATURE,
-            ),
-            cv.Optional(CONF_HOTWATER_TEMP): sensor.sensor_schema(
-                unit_of_measurement=UNIT_CELSIUS,
-                icon=ICON_THERMOMETER_WATER,
-                accuracy_decimals=0,
-                device_class=DEVICE_CLASS_TEMPERATURE,
-            ),
-            cv.Optional(CONF_HEADER_AMBIENT_TEMP): sensor.sensor_schema(
-                unit_of_measurement=UNIT_CELSIUS,
-                icon=ICON_THERMOMETER_WATER,
-                accuracy_decimals=0,
-                device_class=DEVICE_CLASS_TEMPERATURE,
-            ),
-            cv.Optional(CONF_CONDENSED_TEMP): sensor.sensor_schema(
-                unit_of_measurement=UNIT_CELSIUS,
-                icon=ICON_THERMOMETER_WATER,
-                accuracy_decimals=0,
-                device_class=DEVICE_CLASS_TEMPERATURE,
-            ),
-            cv.Optional(CONF_INLET_TEMP): sensor.sensor_schema(
-                unit_of_measurement=UNIT_CELSIUS,
-                icon=ICON_THERMOMETER_WATER,
-                accuracy_decimals=0,
-                device_class=DEVICE_CLASS_TEMPERATURE,
-            ),
-            cv.Optional(CONF_OUTLET_TEMP): sensor.sensor_schema(
-                unit_of_measurement=UNIT_CELSIUS,
-                icon=ICON_THERMOMETER_WATER,
-                accuracy_decimals=0,
-                device_class=DEVICE_CLASS_TEMPERATURE,
-            ),
-            cv.Optional(CONF_HEATER_OUTLET_TEMP): sensor.sensor_schema(
-                unit_of_measurement=UNIT_CELSIUS,
-                icon=ICON_THERMOMETER_WATER,
-                accuracy_decimals=0,
-                device_class=DEVICE_CLASS_TEMPERATURE,
-            ),
-            cv.Optional(CONF_HW_CYLINDER_TEMP): sensor.sensor_schema(
-                unit_of_measurement=UNIT_CELSIUS,
-                icon=ICON_THERMOMETER_WATER,
-                accuracy_decimals=0,
-                device_class=DEVICE_CLASS_TEMPERATURE,
-            ),
-            cv.Optional(CONF_MIXING_VALVE): sensor.sensor_schema(
-                #Work in progress
-            ),
-            cv.Optional(CONF_LOW_PRESSURE): sensor.sensor_schema(
-                #Work in progress
-            ),
-            cv.Optional(CONF_HEAT_EXCHANGE_TEMP): sensor.sensor_schema(
-                unit_of_measurement=UNIT_CELSIUS,
-                icon=ICON_THERMOMETER_WATER,
-                accuracy_decimals=0,
-                device_class=DEVICE_CLASS_TEMPERATURE,
-            ),
-            cv.Optional(CONF_OUTSIDE_AIR_TEMP): sensor.sensor_schema(
-                unit_of_measurement=UNIT_CELSIUS,
-                icon=ICON_THERMOMETER_WATER,
-                accuracy_decimals=0,
-                device_class=DEVICE_CLASS_TEMPERATURE,
-            ),
-            cv.Optional(CONF_DISCHARGE_TEMP): sensor.sensor_schema(
-                unit_of_measurement=UNIT_CELSIUS,
-                icon=ICON_THERMOMETER_WATER,
-                accuracy_decimals=0,
-                device_class=DEVICE_CLASS_TEMPERATURE,
-            ),
-            cv.Optional(CONF_SUCTION_TEMP): sensor.sensor_schema(
-                unit_of_measurement=UNIT_CELSIUS,
-                icon=ICON_THERMOMETER_WATER,
-                accuracy_decimals=0,
-                device_class=DEVICE_CLASS_TEMPERATURE,
-            ),
-            cv.Optional(CONF_HEAT_SINK_TEMP): sensor.sensor_schema(
-                unit_of_measurement=UNIT_CELSIUS,
-                icon=ICON_THERMOMETER_WATER,
-                accuracy_decimals=0,
-                device_class=DEVICE_CLASS_TEMPERATURE,
-            ),
-            cv.Optional(CONF_OUDOOR_UNIT_CURRENT): sensor.sensor_schema(
-                unit_of_measurement=UNIT_AMPERE,
-                accuracy_decimals=1,
-                device_class=DEVICE_CLASS_CURRENT,
-            ),
-            cv.Optional(CONF_HEAT_EXCHANGER_OIL_TEMP): sensor.sensor_schema(
-                unit_of_measurement=UNIT_CELSIUS,
-                icon=ICON_THERMOMETER_WATER,
-                accuracy_decimals=0,
-                device_class=DEVICE_CLASS_TEMPERATURE,
-            ),
-            cv.Optional(CONF_COMPRESSOR_FREQ): sensor.sensor_schema(
-                #Work in progress
-            ),
-            cv.Optional(CONF_FAN_RPM): sensor.sensor_schema(
-                #Work in progress
-            ),
-            cv.Optional(CONF_OUTDOOR_PMV): sensor.sensor_schema(
-                #Work in progress
-            ),
-            cv.Optional(CONF_DISCHARGE_PRESSURE): sensor.sensor_schema(
-                #Work in progress
-            ),
-            cv.Optional(CONF_MICRO_COMPUTER_ENERGIZED_UPTIME): sensor.sensor_schema(
-                unit_of_measurement=UNIT_SECOND,
-                icon=ICON_TIMER,
-                accuracy_decimals=0,
-                state_class=STATE_CLASS_TOTAL_INCREASING,
-                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
-                device_class=DEVICE_CLASS_DURATION,
-            ),
-            cv.Optional(CONF_HW_COMPRESSOR_UPTIME): sensor.sensor_schema(
-                #Work in progress
-            ),
-            cv.Optional(CONF_COOLING_COMPRESSOR_UPTIME): sensor.sensor_schema(
-                #Work in progress
-            ),
-            cv.Optional(CONF_HEATING_COMPRESSOR_UPTIME): sensor.sensor_schema(
-                unit_of_measurement=UNIT_SECOND,
-                icon=ICON_TIMER,
-                accuracy_decimals=0,
-                state_class=STATE_CLASS_TOTAL_INCREASING,
-                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
-                device_class=DEVICE_CLASS_DURATION,
-            ),
-            cv.Optional(CONF_AC_PUMP_UPTIME): sensor.sensor_schema(
-                #Work in progress
-            ),
-            cv.Optional(CONF_HW_CYLINDER_HEATER_OPERATION_UPTIME): sensor.sensor_schema(
-                #Work in progress
-            ),
-            cv.Optional(CONF_BACKUP_HEATER_OPERATION_UPTIME): sensor.sensor_schema(
-                #Work in progress
-            ),
-            cv.Optional(CONF_BOOSTER_HEATER_OPERATION_UPTIME): sensor.sensor_schema(
-                #Work in progress
-            ),
 
-        }
-    ).extend(cv.COMPONENT_SCHEMA)
-)
+
+def temperature(decimals=0):
+    return sensor.sensor_schema(
+        unit_of_measurement=UNIT_CELSIUS,
+        icon=ICON_THERMOMETER_WATER,
+        accuracy_decimals=decimals,
+        device_class=DEVICE_CLASS_TEMPERATURE,
+        state_class=STATE_CLASS_MEASUREMENT,
+    )
+
+
+def reading(unit=None, decimals=0, device_class=None, icon=None):
+    options = {"accuracy_decimals": decimals, "state_class": STATE_CLASS_MEASUREMENT}
+    if unit:
+        options["unit_of_measurement"] = unit
+    if device_class:
+        options["device_class"] = device_class
+    if icon:
+        options["icon"] = icon
+    return sensor.sensor_schema(**options)
+
+
+def counter():
+    return sensor.sensor_schema(
+        unit_of_measurement=UNIT_HOUR,
+        icon=ICON_TIMER,
+        accuracy_decimals=0,
+        state_class=STATE_CLASS_TOTAL_INCREASING,
+        entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        device_class=DEVICE_CLASS_DURATION,
+    )
+
+
+SCHEMAS = {
+    CONF_ZONE1_WATER_TEMP: temperature(1),
+    CONF_MIXING_VALVE: reading(icon="mdi:valve"),
+    CONF_LOW_PRESSURE: reading("bar", 1, DEVICE_CLASS_PRESSURE),
+    CONF_DISCHARGE_PRESSURE: reading("bar", 1, DEVICE_CLASS_PRESSURE),
+    CONF_OUDOOR_UNIT_CURRENT: reading(UNIT_AMPERE, 1, DEVICE_CLASS_CURRENT),
+    CONF_COMPRESSOR_FREQ: reading(UNIT_HERTZ, 0, DEVICE_CLASS_FREQUENCY),
+    CONF_FAN_RPM: reading(UNIT_REVOLUTIONS_PER_MINUTE, icon="mdi:fan"),
+    CONF_OUTDOOR_PMV: reading("pulses", icon="mdi:valve"),
+    CONF_DAMAGED_MESSAGES: sensor.sensor_schema(
+        icon="mdi:message-alert-outline",
+        accuracy_decimals=0,
+        state_class=STATE_CLASS_TOTAL_INCREASING,
+        entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+    ),
+}
+
+
+def schema_for(key):
+    if key in SCHEMAS:
+        return SCHEMAS[key]
+    return counter() if key.endswith("_uptime") else temperature()
+
+
+CONFIG_SCHEMA = cv.Schema(
+    {
+        cv.GenerateID(CONF_TOSHIBAUART_ID): cv.use_id(ToshibaUART),
+        **{cv.Optional(key): schema_for(key) for key in TYPES},
+    }
+).extend(cv.COMPONENT_SCHEMA)
 
 
 async def setup_conf(config, key, hub):

@@ -1,4 +1,4 @@
-// toshiba_uart.h  version 1.2.0  2026-12-28
+// toshiba_uart.h  version 1.3.0  2026-12-28
 #pragma once
 
 #include "esphome/core/component.h"
@@ -36,7 +36,8 @@ const uint8_t  MSG_ID_BROADCAST = 0xFF;
 // The question the wall controller asks every 30 s. It changes nothing; the pump answers with its status.
 const uint8_t  INST_REQUEST_STATUS[11] = {0xF0, 0xF0, 0x0B, 0x60, 0x70, 0xE0, 0x61, 0x31, 0x00, 0x4D, 0xA0};
 const uint8_t  INST_ZONE1_ON[11]      = {0xF0, 0xF0, 0x0B, 0x60, 0x70, 0xE0, 0x01, 0x21, 0x03, 0xE0, 0xA0};
-const uint8_t  INST_ZONE1_OFF[11]     = {0xF0, 0xF0, 0x0B, 0x60, 0x70, 0xE0, 0x01, 0x21, 0x0A, 0xE7, 0xA0}; 
+// 0x02 is what the wall controller sends. 0x0A, used before 1.3.0, turned hot water off as well.
+const uint8_t  INST_ZONE1_OFF[11]     = {0xF0, 0xF0, 0x0B, 0x60, 0x70, 0xE0, 0x01, 0x21, 0x02, 0xDF, 0xA0};
 const uint8_t  INST_HOTWATER_ON[11]   = {0xF0, 0xF0, 0x0B, 0x60, 0x70, 0xE0, 0x01, 0x21, 0x0C, 0xE9, 0xA0};
 const uint8_t  INST_HOTWATER_OFF[11]  = {0xF0, 0xF0, 0x0B, 0x60, 0x70, 0xE0, 0x01, 0x21, 0x08, 0xE5, 0xA0}; 
 const uint8_t  INST_AUTO_ON[12]       = {0xF0, 0xF0, 0x0C, 0x60, 0x70, 0xE0, 0x01, 0x24, 0x01, 0x01, 0xE3, 0xA0};
@@ -46,42 +47,21 @@ const uint8_t  INST_AUTO_OFF[12]      = {0xF0, 0xF0, 0x0C, 0x60, 0x70, 0xE0, 0x0
 const uint8_t  INST_COOLING_MODE_ON[12]   = {0xF0, 0xF0, 0x0C, 0x60, 0x70, 0xE0, 0x01, 0x22, 0x05, 0x05, 0xE9, 0xA0};
 const uint8_t  INST_HEATING_MODE_ON[12]   = {0xF0, 0xF0, 0x0C, 0x60, 0x70, 0xE0, 0x01, 0x22, 0x06, 0x06, 0xEB, 0xA0};
 
+// Asks for the current fault code; the pump answers with E0:A0:29.
+const uint8_t  INST_REQUEST_FAULT[10] = {0xF0, 0xF0, 0x0A, 0x60, 0x70, 0xE0, 0x61, 0x29, 0x44, 0xA0};
 
-// const uint8_t CODE_CTRL_TEMP_HW = 0x00;   //Control temperature (Hot water cylinder)  
-// const uint8_t CODE_CTRL_TEMP_ZONE1 = 0x01;   //Control temperature (Zone1)  
-// const uint8_t CODE_CTRL_TEMP_ZONE2 = 0x02;   //Control temperature (Zone2)  
-const uint8_t CODE_HEADER_AMBIENT_TEMP = 0x03;   //Remote controller sensor temperature     ORDER NUMBER = 00
-const uint8_t CODE_CONDENSED_TEMP = 0x04;   //Condensed temperature (TC)      ORDER NUMBER = 01
-const uint8_t CODE_INLET_TEMP  = 0x06;   //Water inlet temperature (TWI)    ORDER NUMBER = 02
-const uint8_t CODE_OUTLET_TEMP  = 0x07;   //Water outlet temperature (TWO)      ORDER NUMBER = 03
-const uint8_t CODE_HEATER_OUTLET_TEMP  = 0x08;   //Water heater outlet temperature (THO)    ORDER NUMBER = 04
-//const uint8_t CODE_FLOOR_INLET_TEMP = 0x09;   //Floor inlet temperature (TFI)  
-const uint8_t CODE_HW_CYLINDER_TEMP = 0x0A;   //Hot water cylinder temperature (TTW)      ORDER NUMBER = 05
-const uint8_t CODE_MIXING_VALVE = 0x0B;   //Mixing valve position     ORDER NUMBER = 06
-const uint8_t CODE_LOW_PRESSURE = 0x0E;   //Low pressure (Ps) × 1/10      ORDER NUMBER = 07
-
-const uint8_t CODE_HEAT_EXCHANGE_TEMPERATURE = 0x60;   //Heat exchange temperature (TE)     ORDER NUMBER = 08
-const uint8_t CODE_OUTSIDE_AIR_TEMPERATURE = 0x61;   //Outside air temperature (TO)       ORDER NUMBER = 09
-const uint8_t CODE_DISCHARGE_TEMPERATURE = 0x62;   //Discharge temperature (TD)     ORDER NUMBER =  10
-const uint8_t CODE_SUCTION_TEMPERATURE = 0x63;   //Suction temperature (TS)       ORDER NUMBER =  11
-const uint8_t CODE_HEAT_SINK_TEMPERATURE = 0x65;   //Heat sink temperature (THS)        ORDER NUMBER =  12
-const uint8_t CODE_OUTDOOR_UNIT_CURRENT = 0x6A;   //Current × 10      ORDER NUMBER =  13
-const uint8_t CODE_HEAT_EXCHANGER_OIL_TEMPERATURE = 0x6D;   //Heat exchanger coil temperature (TL)      ORDER NUMBER =  14
-const uint8_t CODE_COMPRESSOR_FREQ = 0x70;   //Compressor operation Hz        ORDER NUMBER =  15
-const uint8_t CODE_FAN_RPM = 0x72;   //Number of revolutions of outdoor fan       ORDER NUMBER =  16
-const uint8_t CODE_OUTDOOR_PMV = 0x74;   //Outdoor PMV position × 1/10       ORDER NUMBER =  17
-const uint8_t CODE_DISCHARGE_PRESSURE = 0x7A;   //Discharge pressure (PD) × 1/10      ORDER NUMBER =  18
-
-const uint8_t CODE_MICRO_COMPUTER_ENERGIZED_UPTIME   = 0xF0;   //Micro computer energized accumulation   (time × 1/100)     ORDER NUMBER =  19
-const uint8_t CODE_HW_COMPRESSOR_UPTIME   = 0xF1;   //Hot water compressor ON accumulation    (time × 1/100)      ORDER NUMBER =  20
-const uint8_t CODE_COOLING_COMPRESSOR_UPTIME  = 0xF2;   //Cooling compressor ON accumulation  (time × 1/100)      ORDER NUMBER =  21
-const uint8_t CODE_HEATING_COMPRESSOR_UPTIME  = 0xF3;   //Heating compressor ON accumulation  (time × 1/100)      ORDER NUMBER =  22
-const uint8_t CODE_AC_PUMP_UPTIME = 0xF4;   //Built-in AC pump operation accumulation (time × 1/100)      ORDER NUMBER =  23
-const uint8_t CODE_HW_CYLINDER_HEATER_OPERATION_UPTIME = 0xF5;   //Hot water cylinder heater operation accumulation (time × 1/100)    ORDER NUMBER =  24
-const uint8_t CODE_BACKUP_HEATER_OPERATION_UPTIME = 0xF6;   //Backup heater operation accumulation (time × 1/100)     ORDER NUMBER =  25
-const uint8_t CODE_BOOSTER_HEATER_OPERATION_UPTIME = 0xF7;   //Booster heater operation accumulation (time × 1/100)       ORDER NUMBER =  26
-
-const uint8_t CODE_REQUEST_DATA[26] = {0x03,0x04,0x06,0x07,0x08,0x0A,0x0B,0x0E,0x60,0x61,0x62,0x63,0x65,0x6A,0x6D,0x70,0x72,0x7A,0xF0,0xF1,0xF2,0xF3,0xF4,0xF5,0xF6,0xF7};
+// Feature commands and status bits as documented for this generation (R410A) by
+// https://github.com/makusets/esphome-toshiba-ab, docs/estia_first_gen_protocol.md
+const uint8_t  INST_FROST_ON[12] = {0xF0, 0xF0, 0x0C, 0x60, 0x70, 0xE0, 0x01, 0x24, 0x02, 0x02, 0xE5, 0xA0};
+const uint8_t  INST_FROST_OFF[12] = {0xF0, 0xF0, 0x0C, 0x60, 0x70, 0xE0, 0x01, 0x24, 0x02, 0x00, 0xE3, 0xA0};
+const uint8_t  INST_SILENT_ON[12] = {0xF0, 0xF0, 0x0C, 0x60, 0x70, 0xE0, 0x01, 0x24, 0x04, 0x04, 0xE9, 0xA0};
+const uint8_t  INST_SILENT_OFF[12] = {0xF0, 0xF0, 0x0C, 0x60, 0x70, 0xE0, 0x01, 0x24, 0x04, 0x00, 0xE5, 0xA0};
+const uint8_t  INST_NIGHT_ON[12] = {0xF0, 0xF0, 0x0C, 0x60, 0x70, 0xE0, 0x01, 0x24, 0x88, 0x08, 0x71, 0xA0};
+const uint8_t  INST_NIGHT_OFF[12] = {0xF0, 0xF0, 0x0C, 0x60, 0x70, 0xE0, 0x01, 0x24, 0x88, 0x00, 0x69, 0xA0};
+const uint8_t  INST_BOOST_ON[12] = {0xF0, 0xF0, 0x0C, 0x60, 0x70, 0xE0, 0x01, 0x24, 0x10, 0x10, 0x01, 0xA0};
+const uint8_t  INST_BOOST_OFF[12] = {0xF0, 0xF0, 0x0C, 0x60, 0x70, 0xE0, 0x01, 0x24, 0x10, 0x00, 0xF1, 0xA0};
+const uint8_t  INST_ANTIBACTERIA_ON[12] = {0xF0, 0xF0, 0x0C, 0x60, 0x70, 0xE0, 0x01, 0x24, 0x60, 0x20, 0x61, 0xA0};
+const uint8_t  INST_ANTIBACTERIA_OFF[12] = {0xF0, 0xF0, 0x0C, 0x60, 0x70, 0xE0, 0x01, 0x24, 0x60, 0x00, 0x41, 0xA0};
 
 
 #define MSG_ID_ME = MSG_ID_HEADER_REMOTE
@@ -99,6 +79,8 @@ class ToshibaUART : public uart::UARTDevice, public PollingComponent {
     SUB_BINARY_SENSOR(hotwater_pump_heating)
     SUB_BINARY_SENSOR(hotwater_resistor_heating)
     SUB_BINARY_SENSOR(hotwater_pump_onoff)
+    SUB_BINARY_SENSOR(water_pump)
+    SUB_BINARY_SENSOR(external_booster)
   #endif
 
   #ifdef USE_SENSOR
@@ -130,11 +112,12 @@ class ToshibaUART : public uart::UARTDevice, public PollingComponent {
     SUB_SENSOR(hw_cylinder_heater_operation_uptime)
     SUB_SENSOR(backup_heater_operation_uptime)
     SUB_SENSOR(booster_heater_operation_uptime)
-    //SUB_SENSOR(hotwater_target_temp)
+    SUB_SENSOR(damaged_messages)
   #endif
   
   #ifdef USE_TEXT_SENSOR
     SUB_TEXT_SENSOR(status)
+    SUB_TEXT_SENSOR(fault)
   #endif
 
   #ifdef USE_SWITCH
@@ -142,6 +125,11 @@ class ToshibaUART : public uart::UARTDevice, public PollingComponent {
     SUB_SWITCH(hotwater_switch)
     SUB_SWITCH(auto_mode_switch)
     SUB_SWITCH(cooling_mode_switch)
+    SUB_SWITCH(frost_protection)
+    SUB_SWITCH(silent_mode)
+    SUB_SWITCH(night_setback)
+    SUB_SWITCH(hotwater_boost)
+    SUB_SWITCH(antibacteria)
   #endif
   
   #ifdef USE_NUMBER
@@ -163,7 +151,11 @@ class ToshibaUART : public uart::UARTDevice, public PollingComponent {
     void set_zone1_state(bool state);
     void set_hotwater_state(bool state);
     void request_data(uint8_t request_code);
-    void publish_sensor(int sensor_index, int16_t value);
+    void set_feature(uint8_t feature, bool state);
+    sensor::Sensor *polled_sensor(uint8_t index);
+    void handle_fault(uint8_t code);
+    void send_zone1_target();
+    void check_targets();
     void queue_command(const uint8_t* cmd, int len);
     void process_command_queue();
     void read_messages();
@@ -176,11 +168,6 @@ class ToshibaUART : public uart::UARTDevice, public PollingComponent {
     const char *status_text();
     void publish_status_text();
     
-    // Retry mechanism for temperature commands
-    uint32_t last_zone1_temp_command_time = 0;
-    float last_zone1_temp_command_value = 0;
-    bool zone1_temp_command_pending = false;
-
     uint8_t  INST_SET_ZONE1_TEMP[15]    = {0xF0, 0xF0, 0x0F, 0x60, 0x70, 0xE0, 0x01, 0x23, 0x02, 0x6E, 0x66, 0xA2, 0x6E, 0xC9, 0xA0};
     uint8_t  INST_SET_HOTWATER_TEMP[15] = {0xF0, 0xF0, 0x0F, 0x60, 0x70, 0xE0, 0x01, 0x23, 0x08, 0x00, 0x00, 0xA0, 0x00, 0x8B, 0xA0};
     uint8_t  INST_REQUEST_DATA[12]       = {0xF0, 0xF0, 0x0C, 0x60, 0x70, 0xE0, 0x41, 0x5C, 0x70, 0x00, 0x8B, 0xA0};

@@ -1,3 +1,4 @@
+# version 1.1.0  2026-12-28: feature switches
 import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome import automation
@@ -20,6 +21,17 @@ Zone1Switch = toshiba_uart_ns.class_("Zone1Switch", switch.Switch, cg.Component)
 AutoModeSwitch = toshiba_uart_ns.class_("AutoModeSwitch", switch.Switch, cg.Component)
 HotwaterSwitch = toshiba_uart_ns.class_("HotwaterSwitch", switch.Switch, cg.Component)
 CoolingModeSwitch = toshiba_uart_ns.class_("CoolingModeSwitch", switch.Switch, cg.Component)
+
+FeatureSwitch = toshiba_uart_ns.class_("FeatureSwitch", switch.Switch, cg.Component)
+
+# In the order of feature_requests in toshiba_uart.cpp
+FEATURES = {
+    "frost_protection": "mdi:snowflake-alert",
+    "silent_mode": "mdi:volume-off",
+    "night_setback": "mdi:weather-night",
+    "hotwater_boost": "mdi:water-boiler-alert",
+    "antibacteria": "mdi:bacteria-outline",
+}
 
 CONF_ZONE1_SWITCH     = "zone1_switch"
 CONF_AUTO_MODE_SWITCH   = "auto_mode_switch"
@@ -59,6 +71,12 @@ CONFIG_SCHEMA = cv.All(
             #entity_category=ENTITY_CATEGORY_CONFIG,
             icon=ICON_SNOWFLAKE,
         ),
+        **{
+            cv.Optional(key): switch.switch_schema(
+                FeatureSwitch, device_class=DEVICE_CLASS_SWITCH, icon=icon
+            )
+            for key, icon in FEATURES.items()
+        },
         }
     ).extend(cv.COMPONENT_SCHEMA)
 )
@@ -81,3 +99,9 @@ async def to_code(config):
         s = await switch.new_switch(cooling_mode_config)
         await cg.register_parented(s, config[CONF_TOSHIBAUART_ID])
         cg.add(ToshibaUART.set_cooling_mode_switch_switch(s))
+    for index, key in enumerate(FEATURES):
+        if feature_config := config.get(key):
+            s = await switch.new_switch(feature_config)
+            await cg.register_parented(s, config[CONF_TOSHIBAUART_ID])
+            cg.add(s.set_feature(index))
+            cg.add(getattr(ToshibaUART, f"set_{key}_switch")(s))

@@ -1,4 +1,4 @@
-// test_messages.cpp  version 1.1.0  2026-12-28
+// test_messages.cpp  version 1.2.0  2026-12-28
 // Runs the real toshiba_uart.cpp against captured and damaged traffic.
 // usage: test_messages <logs_from_uart> <scenario>     (one scenario per run: the component keeps globals)
 #include "toshiba_uart.h"
@@ -14,7 +14,8 @@ int warnings = 0;
 
 struct Rig : toshiba_uart::ToshibaUART {
   Entity z1, hw, autom, cool, target, hwtarget, water, outside, amps, pump, heating;
-  TextEntity text;
+  TextEntity text, fault;
+  Entity feat[5], readings[27], damaged, water_pump, booster;
   uint32_t line_free{0};
   Bytes truth;          // what the pump answers when asked for its status; empty = it does not answer
   size_t answered{0};
@@ -24,7 +25,10 @@ struct Rig : toshiba_uart::ToshibaUART {
     cooling_mode_switch_switch_ = &cool; zone1_target_temp_number_ = &target; hotwater_target_temp_number_ = &hwtarget;
     zone1_water_temp_sensor_ = &water; outside_air_temp_sensor_ = &outside; oudoor_unit_current_sensor_ = &amps;
     pump_onoff_binary_sensor_ = &pump; heat_pump_heating_binary_sensor_ = &heating;
-    status_text_sensor_ = &text;
+    status_text_sensor_ = &text; fault_text_sensor_ = &fault; damaged_messages_sensor_ = &damaged;
+    water_pump_binary_sensor_ = &water_pump; external_booster_binary_sensor_ = &booster;
+    frost_protection_switch_ = &feat[0]; silent_mode_switch_ = &feat[1]; night_setback_switch_ = &feat[2];
+    hotwater_boost_switch_ = &feat[3]; antibacteria_switch_ = &feat[4];
     setup();
   }
   void send(const Bytes &b, uint32_t gap = 20) {  // 2400 baud: 10 bits a byte = 4.17 ms
@@ -52,6 +56,7 @@ static const Bytes SENSOR = sealed({0xF0,0xF0,0,0x70,0x60,0xE0,0x80,0x5C,0x00,0x
 static const Bytes ACK = sealed({0xF0,0xF0,0,0x70,0x60,0xE0,0x80,0xA1,0,0});
 static int fails = 0;
 static void check(bool ok, const char *what) { printf("  %s %s\n", ok ? "pass" : "FAIL", what); fails += !ok; }
+static void check_quiet(bool ok) { if (!ok) { printf("  FAIL malformed message sent\n"); fails++; } }
 static std::vector<Bytes> captured(const char *path) {
   std::ifstream f(path); std::stringstream ss; ss << f.rdbuf(); std::string t = ss.str(); std::vector<Bytes> out;
   std::regex re("F0:F0(:[0-9A-F]{2})+");
@@ -117,8 +122,8 @@ int main(int argc, char **argv) {
     Bytes all = status(0x23, 0x40); all[9] = 0x04; all = sealed(all); r.change(all); r.drain(); r.run(1000); size_t n = r.tx.size(); r.run(20000);
     check(r.tx.size() == n && r.z1.history.back() == 1, "confirmed, nothing repeated");
     check(r.z1.history.size() == 2 && r.cool.history.size() == 2 && r.hw.history.size() == 2 && r.autom.history.size() == 2, "each changed exactly once");
-    r.set_zone1_state(false); r.run(12000); check(sent(0x21, 0x0A) == 3 && r.z1.state == 0, "lost command: sent again, still shows off");
-    r.run(30000); check(r.z1.state == 1 && sent(0x21, 0x0A) == 6, "pump refuses: gives up after 6 sends and shows the truth");
+    r.set_zone1_state(false); r.run(12000); check(sent(0x21, 0x02) == 3 && r.z1.state == 0, "lost command: sent again, still shows off");
+    r.run(30000); check(r.z1.state == 1 && sent(0x21, 0x02) == 6, "pump refuses: gives up after 6 sends and shows the truth");
     r.set_cooling_mode(false); r.run(1000); r.set_cooling_mode(true); r.run(1000);
     check(r.cool.state == 1 && sent(0x22, 5) == 1, "cooling off then on again quickly: shows on, waits 5 s to send");
     r.run(5000); check(sent(0x22, 5) == 2, "then sends it instead of dropping it");
@@ -144,9 +149,66 @@ int main(int argc, char **argv) {
     size_t n = r.text.history.size(); r.run(60000); check(r.text.history.size() == n, "sent only when it changes");
     r.run(60000); check(r.text.state == "Not responding", "Not responding after 100 s of silence");
     r.send(status(0x40, 0x40)); r.drain(); check(r.text.state == "Off", "recovers");
-  } else if (name == "sensors") {
-    r.outside.state = -999; r.update(); r.send(SENSOR); r.drain(); r.update(); r.send(SENSOR); r.drain();
-    check(r.outside.state == 21, "outdoor temperature reply read as 21");
+  } else if (name == "sensors") {  // the pump answers some codes, refuses others; every value lands in the right place
+    sensor::Sensor **slots[] = {&r.header_ambient_temp_sensor_, &r.condensed_temp_sensor_, &r.inlet_temp_sensor_, &r.outlet_temp_sensor_, &r.heater_outlet_temp_sensor_, &r.hw_cylinder_temp_sensor_, &r.mixing_valve_sensor_, &r.low_pressure_sensor_, &r.heat_exchange_temp_sensor_, &r.outside_air_temp_sensor_, &r.discharge_temp_sensor_, &r.suction_temp_sensor_, &r.heat_sink_temp_sensor_, &r.oudoor_unit_current_sensor_, &r.heat_exchanger_oil_temp_sensor_, &r.compressor_freq_sensor_, &r.fan_rpm_sensor_, &r.outdoor_pmv_sensor_, &r.discharge_pressure_sensor_, &r.micro_computer_energized_uptime_sensor_, &r.hw_compressor_uptime_sensor_, &r.cooling_compressor_uptime_sensor_, &r.heating_compressor_uptime_sensor_, &r.ac_pump_uptime_sensor_, &r.hw_cylinder_heater_operation_uptime_sensor_, &r.backup_heater_operation_uptime_sensor_, &r.booster_heater_operation_uptime_sensor_};
+    for (int n = 0; n < 27; n++) *slots[n] = &r.readings[n];
+    r.change(status(0x40, 0x40, 0)); r.drain(); int asked[256] = {}; size_t seen = r.tx.size(); int faults = 0;
+    for (int n = 0; n < 400; n++) {
+      r.update();
+      for (; seen < r.tx.size(); seen++) {
+        auto &m = r.tx[seen]; check_quiet(whole(m));
+        if (m[7] == 0x29) { faults++; r.send(sealed({0xF0,0xF0,0,0x70,0xFF,0xE0,0xA0,0x29,0x70,0,0,0})); continue; }
+        uint8_t code = m[9]; asked[code]++;
+        if (code == 0x03 || code == 0x7A) r.send(sealed({0xF0,0xF0,0,0x70,0x60,0xE0,0x80,0xA2,0,0}));
+        else if (code == 0x61) r.send(sealed({0xF0,0xF0,0,0x70,0x60,0xE0,0x80,0x5C,0xFF,0xF4,0,0}));
+        else r.send(sealed({0xF0,0xF0,0,0x70,0x60,0xE0,0x80,0x5C,0x00,code,0,0}));
+      }
+      r.drain();
+    }
+    auto near = [&](int n, float v) { return r.readings[n].state > v - 0.01f && r.readings[n].state < v + 0.01f; };
+    check(near(2, 6) && near(3, 7) && near(5, 0x0A) && near(10, 0x62) && near(11, 0x63) && near(15, 0x70) && near(16, 0x72), "temperatures, compressor and fan in the right places");
+    check(near(9, -12), "below zero reads correctly"); check(near(7, 1.4f) && near(13, 10.6f) && near(17, 1160), "pressure, current and valve scaled");
+    check(near(19, 24000) && near(21, 24200) && near(22, 24300) && near(23, 24400) && near(26, 24700), "counters are the right ones, in hours");
+    check(asked[0x03] == 3 && asked[0x7A] == 3 && r.readings[0].history.empty(), "stops asking for values the pump does not have");
+    check(faults == 1 && r.fault.state == "None", "fault asked for once: None");
+    r.send(sealed({0xF0,0xF0,0,0x70,0xFF,0xE0,0xC0,0x29,0x70,0x43,0,0})); r.drain(); check(r.fault.state == "E03" && r.text.state == "Fault E03", "captured fault 0x43 = E03, shown in the status");
+    struct { uint8_t code; const char *want; } f[] = {{0x01,"A01"},{0x49,"E09"},{0x77,"F23"},{0x84,"H04"},{0xC4,"L04"},{0xE3,"P03"},{0x25,"0x25"},{0x00,"None"}};
+    for (auto &x : f) { r.send(sealed({0xF0,0xF0,0,0x70,0xFF,0xE0,0xC0,0x29,0x70,x.code,0,0})); r.drain(); check(r.fault.state == x.want, x.want); }
+    check(r.text.state == "Off", "status returns to normal");
+  } else if (name == "features") {  // every command well formed; each switch follows its own status bit
+    const uint8_t *all[] = {toshiba_uart::INST_ZONE1_ON, toshiba_uart::INST_ZONE1_OFF, toshiba_uart::INST_HOTWATER_ON, toshiba_uart::INST_HOTWATER_OFF, toshiba_uart::INST_AUTO_ON, toshiba_uart::INST_AUTO_OFF, toshiba_uart::INST_COOLING_MODE_ON, toshiba_uart::INST_HEATING_MODE_ON, toshiba_uart::INST_REQUEST_STATUS, toshiba_uart::INST_REQUEST_FAULT};
+    for (auto *m : all) check_quiet(whole(Bytes(m, m + m[2])));
+    check(toshiba_uart::INST_ZONE1_OFF[8] == 0x02, "zone 1 off leaves hot water alone (0x02, as the wall controller sends)");
+    const uint8_t want[5][4] = {{0x02,0x02,0x00,0x08},{0x04,0x04,0x00,0x10},{0x88,0x08,0x00,0x20},{0x10,0x10,0x00,0x40},{0x60,0x20,0x00,0x80}};
+    const char *names[] = {"frost protection", "silent mode", "night setback", "hot water boost", "antibacteria"};
+    r.change(status(0x42, 0x40, 0)); r.drain(); r.run(500); size_t before = r.tx.size(); r.run(30000); check(r.tx.size() == before, "nothing is sent until a switch is pressed");
+    for (int n = 0; n < 5; n++) {
+      bool ok = true;
+      for (int on = 1; on >= 0; on--) {
+        r.set_feature(n, on); r.run(3500); auto &m = r.tx.back();
+        ok &= whole(m) && m[7] == 0x24 && m[8] == want[n][0] && m[9] == want[n][on ? 1 : 2];
+        Bytes s = status(0x42, 0x40, 0); s[9] = on ? want[n][3] : 0; r.send(ACK); r.change(sealed(s)); r.drain(); r.run(1000);
+        for (int k = 0; k < 5; k++) ok &= r.feat[k].state == (k == n && on);
+      }
+      check(ok, names[n]);
+    }
+    r.change(status(0x42, 0x40, 0x90)); r.drain(); check(r.water_pump.state == 1 && r.booster.state == 1, "water pump and external booster");
+    check(r.damaged.state == -999 || r.damaged.state == 0, "no damaged messages counted");
+  } else if (name == "targets") {
+    auto targets = [&] { std::vector<Bytes> v; for (auto &m : r.tx) if (m[7] == 0x23) v.push_back(m); return v; };
+    r.change(status(0x20, 0x66, 0)); r.drain(); check(r.target.state == 35 && r.water.state == 23, "water temperature from byte 12: 23, not -16");
+    r.set_zone1_target_temp(14); r.run(3000); check(targets().empty() && r.target.state == 14, "set while Zone 1 is off: shown and kept, not sent");
+    r.set_zone1_state(true); r.run(100); r.send(ACK); r.change(status(0x21, 0x66)); r.drain(); r.run(500);
+    check(targets().size() == 1 && whole(targets()[0]), "sent once Zone 1 is on");
+    Bytes m = targets()[0]; check(m[8] == 1 && m[9] == 60 && m[10] == 60 && m[12] == 60, "cooling bytes match the wall controller's");
+    r.send(ACK); r.change(status(0x21, 60)); r.drain(); r.run(12000); check(targets().size() == 1 && r.target.state == 14, "confirmed, not repeated");
+    r.set_zone1_target_temp(5); r.run(45000); check(targets().size() == 7 && r.target.state == 14, "refused: gives up after 6 sends and shows the real target");
+    r.change(status(0x20, 60, 0)); r.drain(); r.run(500); r.set_zone1_target_temp(16); r.change(status(0x41, 0x66)); r.drain(); r.run(9000);
+    check(targets().size() == 7 && r.target.state == 35, "a cooling target is never sent to heating");
+    r.set_zone1_target_temp(36.5); r.run(200); m = targets().back(); check(m[8] == 2 && m[9] == 105 && m[10] == 0x66 && m[12] == 105, "heating bytes, half degree kept");
+    r.change(status(0x40, 0x66, 0)); r.drain(); r.run(9000); r.set_hotwater_target_temp(50); r.run(500); size_t k = targets().size();
+    r.set_hotwater_state(true); r.run(100); r.send(ACK); r.change(status(0x42, 0x66, 0)); r.drain(); r.run(500);
+    check(targets().size() == k + 1 && targets().back()[8] == 8 && targets().back()[11] == 132, "hot water target kept until hot water is on");
   } else return 2;
   return fails != 0;
 }

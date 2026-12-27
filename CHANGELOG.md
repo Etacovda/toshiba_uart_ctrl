@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.3.0, 2026-12-28
+
+Fixed
+- Switching Zone 1 off no longer switches hot water off. The old command (0x0A) did both; the wall controller sends 0x02.
+- Zone 1 water temperature: read from the byte this unit uses, so it no longer shows -16.
+- A target set while Zone 1 or hot water is off is now sent when it is switched on. A cooling target is never sent to heating, or the other way round. A target the pump refuses is retried 5 times and then the real one is shown; before, it was repeated for ever.
+- Cooling targets now use the same bytes as the wall controller.
+- Inlet, outlet, cylinder, discharge and suction temperature and low pressure: the pump's answers were being thrown away.
+- Counters: 0x74 was missing from the request list, so each counter showed the next one's value ("heating compressor uptime" was really the built-in pump's). They are now in hours, not seconds.
+- Outdoor unit current shows tenths of an amp. Half-degree targets are kept.
+
+New
+- Text sensor `fault`: the pump's fault code, such as E03, or None. Also shown in `status`.
+- Switches `silent_mode`, `hotwater_boost`, `antibacteria`, `frost_protection`, `night_setback`. Nothing is sent until one is pressed.
+- Binary sensors `water_pump`, `external_booster`. Sensor `damaged_messages`.
+- All 27 values the pump can be asked for now work, with units. A value the pump says it does not have is not asked for again until a restart.
+
+The feature commands, status bits and fault codes are as documented for this generation by [esphome-toshiba-ab](https://github.com/makusets/esphome-toshiba-ab).
+
 ## 1.2.0, 2026-12-28
 
 - A changed state (switches, what is running, targets) is shown only once a second message in a row agrees. A state the next message contradicts is ignored and logged as "Ignored a state the pump did not confirm".
