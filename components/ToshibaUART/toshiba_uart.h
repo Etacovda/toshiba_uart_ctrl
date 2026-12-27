@@ -1,4 +1,4 @@
-// toshiba_uart.h  version 1.1.0  2026-12-28
+// toshiba_uart.h  version 1.2.0  2026-12-28
 #pragma once
 
 #include "esphome/core/component.h"
@@ -10,6 +10,9 @@
 #endif
 #ifdef USE_SENSOR
 #include "esphome/components/sensor/sensor.h"
+#endif
+#ifdef USE_TEXT_SENSOR
+#include "esphome/components/text_sensor/text_sensor.h"
 #endif
 #ifdef USE_SWITCH
 #include "esphome/components/switch/switch.h"
@@ -30,6 +33,8 @@ const uint8_t  MSG_ID_SECONDARY_REMOTE = 0x61;
 const uint8_t  MSG_ID_PUMP = 0x70;
 const uint8_t  MSG_ID_BROADCAST = 0xFF;
 
+// The question the wall controller asks every 30 s. It changes nothing; the pump answers with its status.
+const uint8_t  INST_REQUEST_STATUS[11] = {0xF0, 0xF0, 0x0B, 0x60, 0x70, 0xE0, 0x61, 0x31, 0x00, 0x4D, 0xA0};
 const uint8_t  INST_ZONE1_ON[11]      = {0xF0, 0xF0, 0x0B, 0x60, 0x70, 0xE0, 0x01, 0x21, 0x03, 0xE0, 0xA0};
 const uint8_t  INST_ZONE1_OFF[11]     = {0xF0, 0xF0, 0x0B, 0x60, 0x70, 0xE0, 0x01, 0x21, 0x0A, 0xE7, 0xA0}; 
 const uint8_t  INST_HOTWATER_ON[11]   = {0xF0, 0xF0, 0x0B, 0x60, 0x70, 0xE0, 0x01, 0x21, 0x0C, 0xE9, 0xA0};
@@ -81,6 +86,8 @@ const uint8_t CODE_REQUEST_DATA[26] = {0x03,0x04,0x06,0x07,0x08,0x0A,0x0B,0x0E,0
 
 #define MSG_ID_ME = MSG_ID_HEADER_REMOTE
 
+struct SwitchRequest;
+
 class ToshibaUART : public uart::UARTDevice, public PollingComponent {
   public:
 
@@ -126,6 +133,10 @@ class ToshibaUART : public uart::UARTDevice, public PollingComponent {
     //SUB_SENSOR(hotwater_target_temp)
   #endif
   
+  #ifdef USE_TEXT_SENSOR
+    SUB_TEXT_SENSOR(status)
+  #endif
+
   #ifdef USE_SWITCH
     SUB_SWITCH(zone1_switch)
     SUB_SWITCH(hotwater_switch)
@@ -157,6 +168,13 @@ class ToshibaUART : public uart::UARTDevice, public PollingComponent {
     void process_command_queue();
     void read_messages();
     void handle_message(const uint8_t *msg, int msg_len);
+    void request_switch(SwitchRequest &request, bool state, bool actual);
+    bool check_switch(SwitchRequest &request, bool actual);
+    void check_switches();
+    bool status_confirmed(const uint8_t *state);
+    void request_confirmation();
+    const char *status_text();
+    void publish_status_text();
     
     // Retry mechanism for temperature commands
     uint32_t last_zone1_temp_command_time = 0;

@@ -1,6 +1,7 @@
-// toshiba_uart.cpp  version 1.1.0  2026-12-28: only complete messages with a valid checksum are used
+// toshiba_uart.cpp  version 1.2.0  2026-12-28: a changed state is shown only once a second message agrees; status text
 #include "esphome/core/log.h"
 #include "toshiba_uart.h"
+#include <cstring>
 #include <vector>
 
 namespace esphome {
@@ -44,6 +45,22 @@ uint32_t rejected_logged = 0;
 const uint8_t MIN_STATUS_LENGTH = 15;
 const uint8_t MIN_SENSOR_LENGTH = 12;
 
+// The five status bytes for the switches, what is running and both targets.
+// A message that differs from what is shown is held until the next one agrees with it.
+const uint8_t STATE_BYTES = 5;
+uint8_t shown_state[STATE_BYTES];
+bool shown_state_known = false;
+uint8_t held_state[STATE_BYTES];
+bool state_held = false;
+uint32_t held_time = 0;           // when it was held, then when the pump was last asked
+uint8_t confirm_requests = 0;
+const uint32_t CONFIRM_FIRST_MS = 150;    // let the pump finish what it is sending
+const uint32_t CONFIRM_RETRY_MS = 1000;
+const uint8_t CONFIRM_MAX_REQUESTS = 3;   // after that the wall controller's own 30 s request decides
+
+uint32_t last_status_time = 0;
+const uint32_t STATUS_TIMEOUT_MS = 100000;  // three of the wall controller's requests unanswered
+
 int zone1_target_temp_prev = 0;
 int zone1_target_temp = 0;
 
@@ -63,7 +80,6 @@ int some_temp_2 = 0;
 int some_temp_3_prev = 0;
 int some_temp_3 = 0;
 
-bool pump_state_known = false;
 bool auto_mode_active;
 
 bool zone1_pumpin;
@@ -79,14 +95,27 @@ bool hotwater_active_prev;
 bool cooling_mode;
 bool heating_mode;
 
-// Mode change tracking - prevents UI flicker while waiting for mode to change
-bool mode_change_pending = false;
-bool mode_change_target = false;      // Target mode: true=cooling, false=heating
-uint32_t mode_change_sent_time = 0;
-uint8_t mode_change_retry_count = 0;
-const uint32_t MODE_CHANGE_RETRY_MS = 5000;     // Retry command after 5s if not confirmed
-const uint32_t MODE_CHANGE_MIN_INTERVAL_MS = 5000;  // Minimum 5s between mode changes
-const uint8_t MODE_CHANGE_MAX_RETRIES = 5;
+// A switch keeps showing what was asked for until the pump confirms it. Messages that still give the
+// old state do not turn it back; the command is sent again, and only after the last try does the
+// switch return to the pump's real state.
+struct SwitchRequest {
+  const char *name;
+  const uint8_t *on_command;
+  const uint8_t *off_command;
+  uint8_t command_length;
+  uint32_t min_interval_ms;  // shortest time between two commands
+  bool pending;
+  bool target;
+  bool sent;                 // the command for this target has been sent
+  uint32_t sent_time;
+  uint8_t retries;
+};
+const uint32_t SWITCH_RETRY_MS = 5000;
+const uint8_t SWITCH_MAX_RETRIES = 5;
+SwitchRequest zone1_request = {"Zone 1", INST_ZONE1_ON, INST_ZONE1_OFF, sizeof(INST_ZONE1_ON), 0};
+SwitchRequest hotwater_request = {"Hot water", INST_HOTWATER_ON, INST_HOTWATER_OFF, sizeof(INST_HOTWATER_ON), 0};
+SwitchRequest auto_request = {"Auto mode", INST_AUTO_ON, INST_AUTO_OFF, sizeof(INST_AUTO_ON), 0};
+SwitchRequest cooling_request = {"Cooling mode", INST_COOLING_MODE_ON, INST_HEATING_MODE_ON, sizeof(INST_COOLING_MODE_ON), 5000};
 
 bool query_data = false;
 
@@ -203,46 +232,73 @@ void ToshibaUART::setup() {
 
 
 
-void ToshibaUART::set_zone1_state(bool state) {
-  if (pump_state_known && zone1_active != state){
-    if(state){
-      ESP_LOGI(TAG,"Queueing ZONE1 ON");
-      queue_command(INST_ZONE1_ON, sizeof(INST_ZONE1_ON));
-    }
-    else{
-      ESP_LOGI(TAG,"Queueing ZONE1 OFF");
-      queue_command(INST_ZONE1_OFF, sizeof(INST_ZONE1_OFF));
-    }
-    pump_state_known = false;
+void ToshibaUART::request_switch(SwitchRequest &request, bool state, bool actual) {
+  if (!shown_state_known) {
+    ESP_LOGW(TAG, "%s: ignored, the pump has not reported its state yet", request.name);
+    return;
   }
-  else if ( zone1_active == state ){
-    this->zone1_switch_switch_->publish_state(zone1_active);
+  const bool already = request.pending ? request.target == state : actual == state;
+  if (!already) {
+    request.pending = true;
+    request.target = state;
+    request.sent = false;
+    request.retries = 0;
+    check_switch(request, actual);  // sends it now, unless this switch was changed too recently
   }
+  publish_states();
 }
 
-void ToshibaUART::set_hotwater_state(bool state) {
-  ESP_LOGD(TAG,"Hotwater switch called: state=%d, pump_state_known=%d, hotwater_active=%d", state, pump_state_known, hotwater_active);
-  if (pump_state_known && hotwater_active != state){
-    if(state){
-      ESP_LOGI(TAG,"Queueing HOTWATER ON");
-      queue_command(INST_HOTWATER_ON, sizeof(INST_HOTWATER_ON));
+// Sends, confirms, repeats or gives up on one switch. Returns true when it gave up.
+bool ToshibaUART::check_switch(SwitchRequest &request, bool actual) {
+  if (!request.pending)
+    return false;
+  // Starting Zone 1 before the mode change has taken would run the pump in the old mode.
+  if (&request == &zone1_request && request.target && !request.sent && cooling_request.pending)
+    return false;
+  const uint32_t since = millis() - request.sent_time;
+  if (!request.sent) {
+    if (request.sent_time != 0 && since < request.min_interval_ms)
+      return false;
+  } else {
+    if (actual == request.target) {
+      ESP_LOGI(TAG, "%s: %s confirmed", request.name, request.target ? "on" : "off");
+      request.pending = false;
+      return false;
     }
-    else{
-      ESP_LOGI(TAG,"Queueing HOTWATER OFF");
-      queue_command(INST_HOTWATER_OFF, sizeof(INST_HOTWATER_OFF));
+    if (since < SWITCH_RETRY_MS || state_held)
+      return false;
+    if (request.retries >= SWITCH_MAX_RETRIES) {
+      ESP_LOGE(TAG, "%s: pump did not switch after %d tries, giving up", request.name, request.retries + 1);
+      request.pending = false;
+      return true;
     }
-    pump_state_known = false;
+    request.retries++;
+    ESP_LOGW(TAG, "%s: not confirmed, sending again (%d/%d)", request.name, request.retries, SWITCH_MAX_RETRIES);
   }
-  else if ( hotwater_active == state ){
-    ESP_LOGD(TAG,"Hotwater already in requested state, republishing");
-    this->hotwater_switch_switch_->publish_state(hotwater_active);
-  }
-  else {
-    ESP_LOGW(TAG,"Cannot change hotwater state - pump_state_known=%d", pump_state_known);
-  }
-
+  ESP_LOGI(TAG, "%s: sending %s", request.name, request.target ? "on" : "off");
+  queue_command(request.target ? request.on_command : request.off_command, request.command_length);
+  request.sent = true;
+  request.sent_time = millis();
+  return false;
 }
 
+void ToshibaUART::check_switches() {
+  bool gave_up = check_switch(cooling_request, cooling_mode);
+  if (gave_up && zone1_request.pending && zone1_request.target && !zone1_request.sent) {
+    ESP_LOGE(TAG, "Zone 1: not switched on, because the mode change failed");
+    zone1_request.pending = false;
+  }
+  gave_up |= check_switch(zone1_request, zone1_active);
+  gave_up |= check_switch(hotwater_request, hotwater_active);
+  gave_up |= check_switch(auto_request, auto_mode_active);
+  if (gave_up)
+    publish_states();
+}
+
+void ToshibaUART::set_zone1_state(bool state) { request_switch(zone1_request, state, zone1_active); }
+void ToshibaUART::set_hotwater_state(bool state) { request_switch(hotwater_request, state, hotwater_active); }
+void ToshibaUART::set_auto_mode(bool state) { request_switch(auto_request, state, auto_mode_active); }
+void ToshibaUART::set_cooling_mode(bool state) { request_switch(cooling_request, state, cooling_mode); }
 
 void ToshibaUART::update() {
   current_sensor ++;
@@ -286,7 +342,6 @@ void ToshibaUART::set_zone1_target_temp(float value) {
     last_zone1_temp_command_value = value;
     zone1_temp_command_pending = true;
 
-    pump_state_known = false;
     wanted_zone1_target_temp = 0;
   }
   else{
@@ -302,7 +357,6 @@ void ToshibaUART::set_hotwater_target_temp(float value) {
 
     ESP_LOGI(TAG,"Queueing Hotwater temp to %.1f°C", value);
     queue_command(INST_SET_HOTWATER_TEMP, sizeof(INST_SET_HOTWATER_TEMP));
-    pump_state_known = false;
     wanted_hotwater_water_temp = 0;
   }
   else{ // Handle if hotwater was not active, the pump would go berserk if values were written without it running
@@ -396,78 +450,6 @@ void ToshibaUART::process_command_queue() {
   queue_head = (queue_head + 1) % MAX_QUEUED_COMMANDS;
 }
 
-void ToshibaUART::set_cooling_mode(bool state) {
-  uint32_t now = millis();
-  ESP_LOGI(TAG,"Cooling mode switch called: requested=%d, current cooling_mode=%d, mode_change_pending=%d",
-           state, cooling_mode, mode_change_pending);
-
-  // If already changing to this mode, ignore duplicate request
-  if (mode_change_pending && mode_change_target == state) {
-    ESP_LOGI(TAG,"Mode change already pending for this state, ignoring duplicate");
-    this->cooling_mode_switch_switch_->publish_state(state);  // Keep UI showing target
-    return;
-  }
-
-  // If trying to change to opposite mode while change is pending, warn but allow
-  if (mode_change_pending && mode_change_target != state) {
-    ESP_LOGW(TAG,"Mode change requested to %d while pending change to %d - overriding",
-             state, mode_change_target);
-  }
-
-  // Enforce minimum interval between mode changes
-  if (mode_change_sent_time > 0 && (now - mode_change_sent_time < MODE_CHANGE_MIN_INTERVAL_MS)) {
-    ESP_LOGW(TAG,"Mode change too soon (wait %dms), ignoring",
-             MODE_CHANGE_MIN_INTERVAL_MS - (now - mode_change_sent_time));
-    // Republish current target or actual state
-    this->cooling_mode_switch_switch_->publish_state(mode_change_pending ? mode_change_target : cooling_mode);
-    return;
-  }
-
-  // Check if we actually need to change
-  if (cooling_mode == state && !mode_change_pending) {
-    ESP_LOGI(TAG,"Cooling mode already in requested state (%d)", cooling_mode);
-    this->cooling_mode_switch_switch_->publish_state(cooling_mode);
-    return;
-  }
-
-  // Send the mode change command
-  if(state){
-    ESP_LOGI(TAG,"Sending COOLING MODE command");
-    queue_command(INST_COOLING_MODE_ON, sizeof(INST_COOLING_MODE_ON));
-  }
-  else{
-    ESP_LOGI(TAG,"Sending HEATING MODE command");
-    queue_command(INST_HEATING_MODE_ON, sizeof(INST_HEATING_MODE_ON));
-  }
-
-  // Track the pending mode change
-  mode_change_pending = true;
-  mode_change_target = state;
-  mode_change_sent_time = now;
-  mode_change_retry_count = 0;
-
-  // Immediately show the target state in UI (don't let status messages override)
-  this->cooling_mode_switch_switch_->publish_state(state);
-}
-
-void ToshibaUART::set_auto_mode(bool state) {
-  if (pump_state_known && auto_mode_active != state){
-    if(state){
-      ESP_LOGI(TAG,"Queueing AUTO MODE ON");
-      queue_command(INST_AUTO_ON, sizeof(INST_AUTO_ON));
-    }
-    else{
-      ESP_LOGI(TAG,"Queueing AUTO MODE OFF");
-      queue_command(INST_AUTO_OFF, sizeof(INST_AUTO_OFF));
-    }
-    pump_state_known = false;
-  }
-  else if ( auto_mode_active == state ){
-    this->auto_mode_switch_switch_->publish_state(auto_mode_active);
-  }
-}
-
-
 void ToshibaUART::request_data(uint8_t request_code) {
   INST_REQUEST_DATA[9] = request_code;
   INST_REQUEST_DATA[10] = return_checksum(INST_REQUEST_DATA,sizeof(INST_REQUEST_DATA));
@@ -506,21 +488,16 @@ void ToshibaUART::publish_sensor(int sensor_index, int16_t value) {
 void ToshibaUART::publish_states() {
 #ifdef USE_SWITCH
   if (this->zone1_switch_switch_) {
-    this->zone1_switch_switch_->publish_state(zone1_active);
+    this->zone1_switch_switch_->publish_state(zone1_request.pending ? zone1_request.target : zone1_active);
   }
   if (this->hotwater_switch_switch_) {
-    this->hotwater_switch_switch_->publish_state(hotwater_active);
+    this->hotwater_switch_switch_->publish_state(hotwater_request.pending ? hotwater_request.target : hotwater_active);
   }
   if (this->auto_mode_switch_switch_) {
-    this->auto_mode_switch_switch_->publish_state(auto_mode_active);
+    this->auto_mode_switch_switch_->publish_state(auto_request.pending ? auto_request.target : auto_mode_active);
   }
   if (this->cooling_mode_switch_switch_) {
-    // While mode change is pending, show target state not actual state
-    if (mode_change_pending) {
-      this->cooling_mode_switch_switch_->publish_state(mode_change_target);
-    } else {
-      this->cooling_mode_switch_switch_->publish_state(cooling_mode);
-    }
+    this->cooling_mode_switch_switch_->publish_state(cooling_request.pending ? cooling_request.target : cooling_mode);
   }
 #endif
 
@@ -567,10 +544,81 @@ void ToshibaUART::publish_states() {
 #endif
 }
 
+// True when this state may be shown: it is what is shown already, or the second message in a row to say so.
+bool ToshibaUART::status_confirmed(const uint8_t *state) {
+  const bool same = shown_state_known && memcmp(state, shown_state, STATE_BYTES) == 0;
+  const bool agrees = state_held && memcmp(state, held_state, STATE_BYTES) == 0;
+  if (shown_state_known && !same && !agrees) {
+    ESP_LOGD(TAG, "New state %02X %02X %02X %02X %02X, asking the pump to confirm", state[0], state[1], state[2], state[3], state[4]);
+    memcpy(held_state, state, STATE_BYTES);
+    state_held = true;
+    held_time = millis();
+    confirm_requests = 0;
+    return false;
+  }
+  if (same && state_held)
+    ESP_LOGW(TAG, "Ignored a state the pump did not confirm: %02X %02X %02X %02X %02X", held_state[0], held_state[1], held_state[2], held_state[3], held_state[4]);
+  state_held = false;
+  shown_state_known = true;
+  memcpy(shown_state, state, STATE_BYTES);
+  return true;
+}
+
+void ToshibaUART::request_confirmation() {
+  if (!state_held || command_pending || confirm_requests >= CONFIRM_MAX_REQUESTS)
+    return;
+  const uint32_t now = millis();
+  if (now - held_time < (confirm_requests == 0 ? CONFIRM_FIRST_MS : CONFIRM_RETRY_MS))
+    return;
+  this->write_array(INST_REQUEST_STATUS, sizeof(INST_REQUEST_STATUS));
+  this->flush();
+  last_command_time = now;  // keeps the usual gap before the next command
+  held_time = now;
+  confirm_requests++;
+}
+
+const char *ToshibaUART::status_text() {
+  if (millis() - last_status_time > STATUS_TIMEOUT_MS)
+    return "Not responding";
+  if (!shown_state_known)
+    return "Starting";
+  const bool room = zone1_pumpin || heat_resistor_heating;
+  const bool water = hotwater_pumpin || hotwater_resistor_heating;
+  if (room && water)
+    return cooling_mode ? "Cooling and heating hot water" : "Heating and heating hot water";
+  if (room) {
+    if (heat_resistor_heating)
+      return "Heating (backup element)";
+    return cooling_mode ? "Cooling" : "Heating";
+  }
+  if (water)
+    return hotwater_resistor_heating ? "Heating hot water (element)" : "Heating hot water";
+  if (zone1_active)
+    return cooling_mode ? "Idle (cooling on)" : "Idle (heating on)";
+  return hotwater_active ? "Idle (hot water on)" : "Off";
+}
+
+void ToshibaUART::publish_status_text() {
+#ifdef USE_TEXT_SENSOR
+  static const char *shown = nullptr;
+  if (this->status_text_sensor_ == nullptr)
+    return;
+  const char *text = status_text();
+  if (shown == nullptr || strcmp(text, shown) != 0) {
+    shown = text;
+    this->status_text_sensor_->publish_state(text);
+  }
+#endif
+}
+
 // msg starts at the sender byte; msg_len is the whole message including F0 F0 and the length byte.
 // The reader has already checked the length, checksum and end byte.
 void ToshibaUART::handle_message(const uint8_t *msg, int msg_len) {
   if ((msg[0] == MSG_ID_PUMP) && (msg[4] == 0x31) && (msg_len >= MIN_STATUS_LENGTH)) { // This is status message from pump
+    last_status_time = millis();
+    if (!status_confirmed(msg + 5))
+      return;
+
     zone1_active              = msg[5] & (1);
     hotwater_active_prev      = hotwater_active;
     hotwater_active           = msg[5] & (1 << 1);
@@ -596,19 +644,8 @@ void ToshibaUART::handle_message(const uint8_t *msg, int msg_len) {
       zone1_water_temp = ((msg[13])/2-16);
     }
 
-    pump_state_known          = true;
 
-    // Check if pending mode change has been confirmed
-    if (mode_change_pending) {
-      if (cooling_mode == mode_change_target) {
-        ESP_LOGI(TAG, "Mode change confirmed: cooling_mode=%d (target was %d)", cooling_mode, mode_change_target);
-        mode_change_pending = false;
-      } else {
-        ESP_LOGD(TAG, "Mode change still pending: actual=%d, target=%d, retry=%d",
-                 cooling_mode, mode_change_target, mode_change_retry_count);
-      }
-    }
-
+    check_switches();
     publish_states();
   } else if ((msg[3] == 0x80) && (msg[4] == 0xA1)) {
     // Command acknowledgment received (80:A1)
@@ -620,11 +657,6 @@ void ToshibaUART::handle_message(const uint8_t *msg, int msg_len) {
   } else if ((msg[3] == 0x80) && (msg[4] == 0x5C) && (msg_len >= MIN_SENSOR_LENGTH)) {
     publish_sensor(sensor_arr[current_sensor],encode_uint16(msg[5],msg[6]));
     ESP_LOGD(TAG,"current sensor = %d value = %d",current_sensor,encode_uint16(msg[5],msg[6]));
-    // If we're receiving valid sensor responses, communication is working
-    if (!pump_state_known) {
-      ESP_LOGI(TAG,"Sensor data received - enabling command sending");
-      pump_state_known = true;
-    }
   }
 }
 
@@ -653,6 +685,9 @@ void ToshibaUART::loop() {
   process_command_queue();
 
   read_messages();
+  request_confirmation();
+  check_switches();
+  publish_status_text();
 
   if (!zone1_active_prev && zone1_active && wanted_zone1_target_temp){
     zone1_active_prev = true;
@@ -683,36 +718,6 @@ void ToshibaUART::loop() {
       zone1_temp_command_pending = false;
     }
   }
-
-  // Retry mode change if not confirmed after 3 seconds
-  if (mode_change_pending && (millis() - mode_change_sent_time >= MODE_CHANGE_RETRY_MS)) {
-    if (cooling_mode != mode_change_target) {
-      mode_change_retry_count++;
-      if (mode_change_retry_count > MODE_CHANGE_MAX_RETRIES) {
-        ESP_LOGE(TAG, "Mode change failed after %d retries, giving up", MODE_CHANGE_MAX_RETRIES);
-        mode_change_pending = false;
-        // Update switch to show actual state
-        if (this->cooling_mode_switch_switch_) {
-          this->cooling_mode_switch_switch_->publish_state(cooling_mode);
-        }
-      } else {
-        ESP_LOGW(TAG, "Mode change not confirmed after 3s, retry %d/%d (target=%d, actual=%d)",
-                 mode_change_retry_count, MODE_CHANGE_MAX_RETRIES, mode_change_target, cooling_mode);
-        // Resend the mode command
-        if (mode_change_target) {
-          queue_command(INST_COOLING_MODE_ON, sizeof(INST_COOLING_MODE_ON));
-        } else {
-          queue_command(INST_HEATING_MODE_ON, sizeof(INST_HEATING_MODE_ON));
-        }
-        mode_change_sent_time = millis();
-      }
-    } else {
-      // Mode confirmed
-      ESP_LOGI(TAG, "Mode change confirmed on retry check");
-      mode_change_pending = false;
-    }
-  }
-
 }
 
 void ToshibaUART::dump_config(){

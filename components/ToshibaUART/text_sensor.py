@@ -1,0 +1,23 @@
+# text_sensor.py  version 1.0.0  2026-12-28: what the heat pump is doing, in words
+import esphome.codegen as cg
+import esphome.config_validation as cv
+from esphome.components import text_sensor
+from . import ToshibaUART, CONF_TOSHIBAUART_ID
+
+CONF_STATUS = "status"
+
+CONFIG_SCHEMA = cv.Schema(
+    {
+        cv.GenerateID(CONF_TOSHIBAUART_ID): cv.use_id(ToshibaUART),
+        cv.Optional(CONF_STATUS): text_sensor.text_sensor_schema(
+            icon="mdi:heat-pump-outline"
+        ),
+    }
+).extend(cv.COMPONENT_SCHEMA)
+
+
+async def to_code(config):
+    hub = await cg.get_variable(config[CONF_TOSHIBAUART_ID])
+    if status_config := config.get(CONF_STATUS):
+        sens = await text_sensor.new_text_sensor(status_config)
+        cg.add(hub.set_status_text_sensor(sens))

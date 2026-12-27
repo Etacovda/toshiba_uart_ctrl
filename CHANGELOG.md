@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.0, 2026-12-28
+
+- A changed state (switches, what is running, targets) is shown only once a second message in a row agrees. A state the next message contradicts is ignored and logged as "Ignored a state the pump did not confirm".
+- After a switch is pressed (Zone 1, hot water, auto, cooling), it keeps showing what was asked for until the pump confirms. Messages still giving the old state do not turn it back. The command is repeated every 5 s, up to 5 times, and then the switch returns to the pump's real state.
+- Zone 1 is not started while a cooling/heating mode change is waiting for confirmation, and not at all if that change fails.
+- A second switch command sent straight after another is no longer dropped. Cooling pressed twice within 5 s is sent late instead of ignored.
+- To avoid waiting up to 30 s for that second message, the controller asks for one, using the wall controller's own status request. It asks up to three times, then waits for the wall controller's next request.
+- New text sensor `status`: Cooling, Heating, Heating (backup element), Heating hot water, Heating hot water (element), Idle (cooling on), Idle (heating on), Idle (hot water on), Off, Starting, Not responding.
+
+- Validated on a PC (10 test runs) and compiled for the ESP8266 with ESPHome 2026.12.2.
+
 ## 1.1.0, 2026-12-28
 
 - Only complete messages are used: the length, end byte and checksum must all be right. Damaged ones are ignored and logged as "Ignored damaged message".
