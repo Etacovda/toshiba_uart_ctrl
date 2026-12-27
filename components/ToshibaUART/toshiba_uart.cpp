@@ -1,3 +1,4 @@
+// toshiba_uart.cpp  version 1.1.0  2026-12-28: only complete messages with a valid checksum are used
 #include "esphome/core/log.h"
 #include "toshiba_uart.h"
 #include <vector>
@@ -36,17 +37,12 @@ int update_slow_sensors_counter = 0;
 
 static const char *TAG = "toshiba";
 
-int i = 1;
-int msg_len = 0;
-uint8_t prev_c = 0;
-uint8_t c_now = 0;
-uint8_t msg [20];
-uint8_t msg_start [3];
+FrameReader reader;
+uint32_t rejected_logged = 0;
 
-uint8_t msg_from;
-uint8_t msg_to;
-
-bool status_msg = false;
+// Shortest messages that hold every byte handle_message() reads from them.
+const uint8_t MIN_STATUS_LENGTH = 15;
+const uint8_t MIN_SENSOR_LENGTH = 12;
 
 int zone1_target_temp_prev = 0;
 int zone1_target_temp = 0;
@@ -571,76 +567,93 @@ void ToshibaUART::publish_states() {
 #endif
 }
 
+// msg starts at the sender byte; msg_len is the whole message including F0 F0 and the length byte.
+// The reader has already checked the length, checksum and end byte.
+void ToshibaUART::handle_message(const uint8_t *msg, int msg_len) {
+  if ((msg[0] == MSG_ID_PUMP) && (msg[4] == 0x31) && (msg_len >= MIN_STATUS_LENGTH)) { // This is status message from pump
+    zone1_active              = msg[5] & (1);
+    hotwater_active_prev      = hotwater_active;
+    hotwater_active           = msg[5] & (1 << 1);
+    auto_mode_active          = msg[6] & (1 << 2);
+    heat_resistor_heating     = msg[7] & (1 << 0);
+    zone1_pumpin              = msg[7] & (1 << 1);
+    hotwater_resistor_heating = msg[7] & (1 << 2);
+    hotwater_pumpin           = msg[7] & (1 << 3);
+    zone1_active_prev         = zone1_active;
+    zone1_active              = msg[5] & (1);
+
+    cooling_mode              = msg[5] & (1 << 5);
+    heating_mode              = msg[5] & (1 << 6);
+
+    hotwater_temp_prev = hotwater_temp;
+    hotwater_temp = ((msg[8])/2-16);
+
+    zone1_target_temp_prev = zone1_target_temp;
+    zone1_target_temp = ((msg[9])/2-16);
+
+    if (msg_len > 18){ // only in longer messages
+      zone1_water_temp_prev = zone1_water_temp;
+      zone1_water_temp = ((msg[13])/2-16);
+    }
+
+    pump_state_known          = true;
+
+    // Check if pending mode change has been confirmed
+    if (mode_change_pending) {
+      if (cooling_mode == mode_change_target) {
+        ESP_LOGI(TAG, "Mode change confirmed: cooling_mode=%d (target was %d)", cooling_mode, mode_change_target);
+        mode_change_pending = false;
+      } else {
+        ESP_LOGD(TAG, "Mode change still pending: actual=%d, target=%d, retry=%d",
+                 cooling_mode, mode_change_target, mode_change_retry_count);
+      }
+    }
+
+    publish_states();
+  } else if ((msg[3] == 0x80) && (msg[4] == 0xA1)) {
+    // Command acknowledgment received (80:A1)
+    if (command_pending) {
+      uint32_t response_time = millis() - command_sent_time;
+      ESP_LOGI(TAG, "Command acknowledged in %dms", response_time);
+      command_pending = false;
+    }
+  } else if ((msg[3] == 0x80) && (msg[4] == 0x5C) && (msg_len >= MIN_SENSOR_LENGTH)) {
+    publish_sensor(sensor_arr[current_sensor],encode_uint16(msg[5],msg[6]));
+    ESP_LOGD(TAG,"current sensor = %d value = %d",current_sensor,encode_uint16(msg[5],msg[6]));
+    // If we're receiving valid sensor responses, communication is working
+    if (!pump_state_known) {
+      ESP_LOGI(TAG,"Sensor data received - enabling command sending");
+      pump_state_known = true;
+    }
+  }
+}
+
+void ToshibaUART::read_messages() {
+  uint8_t byte;
+  while (available() && read_byte(&byte)) {
+    reader.push(byte, millis());
+    while (reader.next())
+      handle_message(reader.frame() + 3, reader.length());
+  }
+  reader.expire(millis());
+  while (reader.next())
+    handle_message(reader.frame() + 3, reader.length());
+
+  if (reader.rejected_count() != rejected_logged) {
+    rejected_logged = reader.rejected_count();
+    char hex[FrameReader::MAX_LENGTH * 3 + 1] = "";
+    for (int n = 0; n < reader.rejected_length(); n++)
+      snprintf(hex + n * 3, 4, "%02X ", reader.rejected()[n]);
+    ESP_LOGW(TAG, "Ignored damaged message (%u since start): %s", (unsigned) rejected_logged, hex);
+  }
+}
+
 void ToshibaUART::loop() {
   // Process any queued commands (ack-based with 3s timeout fallback)
   process_command_queue();
 
-  status_msg = false;
-  while (available()) {
-    read_array(msg_start,3);
-    if (msg_start[0] == 0xF0 && msg_start[1] == 0xF0){
-      msg_len = msg_start[2];
-      read_array(msg,msg_len-3);
-      msg_from = msg[0];
-      msg_to = msg[1];
-      if ((msg_from == MSG_ID_PUMP) && (msg[4] == 0x31) ) { // This is status message from pump
-      zone1_active              = msg[5] & (1);
-      hotwater_active_prev      = hotwater_active;
-      hotwater_active           = msg[5] & (1 << 1);
-      auto_mode_active          = msg[6] & (1 << 2);
-      heat_resistor_heating     = msg[7] & (1 << 0);
-      zone1_pumpin              = msg[7] & (1 << 1);
-      hotwater_resistor_heating = msg[7] & (1 << 2);
-      hotwater_pumpin           = msg[7] & (1 << 3);
-      zone1_active_prev         = zone1_active;
-      zone1_active              = msg[5] & (1);
+  read_messages();
 
-      cooling_mode              = msg[5] & (1 << 5);
-      heating_mode              = msg[5] & (1 << 6);
-
-      hotwater_temp_prev = hotwater_temp;
-      hotwater_temp = ((msg[8])/2-16);
-
-      zone1_target_temp_prev = zone1_target_temp;
-      zone1_target_temp = ((msg[9])/2-16);
-
-      if (msg_len > 18){ // only in longer messages
-        zone1_water_temp_prev = zone1_water_temp;
-        zone1_water_temp = ((msg[13])/2-16);
-      }
-
-      pump_state_known          = true;
-
-      // Check if pending mode change has been confirmed
-      if (mode_change_pending) {
-        if (cooling_mode == mode_change_target) {
-          ESP_LOGI(TAG, "Mode change confirmed: cooling_mode=%d (target was %d)", cooling_mode, mode_change_target);
-          mode_change_pending = false;
-        } else {
-          ESP_LOGD(TAG, "Mode change still pending: actual=%d, target=%d, retry=%d",
-                   cooling_mode, mode_change_target, mode_change_retry_count);
-        }
-      }
-
-      publish_states();
-    } else if ((msg[3] == 0x80) && (msg[4] == 0xA1)) {
-      // Command acknowledgment received (80:A1)
-      if (command_pending) {
-        uint32_t response_time = millis() - command_sent_time;
-        ESP_LOGI(TAG, "Command acknowledged in %dms", response_time);
-        command_pending = false;
-      }
-    } else if ((msg[3] == 0x80) && (msg[4] == 0x5C)) {
-      publish_sensor(sensor_arr[current_sensor],encode_uint16(msg[5],msg[6]));
-      ESP_LOGD(TAG,"current sensor = %d value = %d",current_sensor,encode_uint16(msg[5],msg[6]));
-      // If we're receiving valid sensor responses, communication is working
-      if (!pump_state_known) {
-        ESP_LOGI(TAG,"Sensor data received - enabling command sending");
-        pump_state_known = true;
-      }
-    }
-    }
-  }
   if (!zone1_active_prev && zone1_active && wanted_zone1_target_temp){
     zone1_active_prev = true;
     set_zone1_target_temp(wanted_zone1_target_temp);

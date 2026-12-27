@@ -1,8 +1,10 @@
+// toshiba_uart.h  version 1.1.0  2026-12-28
 #pragma once
 
 #include "esphome/core/component.h"
 #include "esphome/components/uart/uart.h"
 #include "esphome/core/defines.h"
+#include "frame_reader.h"
 #ifdef USE_BINARY_SENSOR
 #include "esphome/components/binary_sensor/binary_sensor.h"
 #endif
@@ -153,6 +155,8 @@ class ToshibaUART : public uart::UARTDevice, public PollingComponent {
     void publish_sensor(int sensor_index, int16_t value);
     void queue_command(const uint8_t* cmd, int len);
     void process_command_queue();
+    void read_messages();
+    void handle_message(const uint8_t *msg, int msg_len);
     
     // Retry mechanism for temperature commands
     uint32_t last_zone1_temp_command_time = 0;
