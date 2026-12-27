@@ -5,6 +5,7 @@
 - The controller now registers with the pump as the second wall controller (address 0x61) and checks in every 30 s, using the messages a real one was captured sending. Until now it used the main controller's address, 0x60. If the pump does not accept it within 90 s it goes back to 0x60. To turn this off, set `second_controller: false` under `ToshibaUART`.
 - It waits for a gap before sending, so it no longer talks over the wall controller or the pump.
 - Only replies addressed to this controller are taken as replies to it.
+- Installed on the controller on 2026-12-28 at 02:56. In the first 3.5 minutes, with the heat pump off: registered (readings answered to 0x61, no fall-back), no fault, no damaged messages. Switching not yet tried on it.
 
 ## 1.3.1, 2026-12-28
 
