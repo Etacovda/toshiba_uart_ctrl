@@ -1,4 +1,4 @@
-// toshiba_uart.cpp  version 1.3.1  2026-12-28
+// toshiba_uart.cpp  version 1.4.0  2026-12-28
 #include "esphome/core/log.h"
 #include "toshiba_uart.h"
 #include <cstring>
@@ -87,6 +87,21 @@ bool shown_state_known = false;
 uint8_t held_state[STATE_BYTES];
 bool state_held = false;
 
+// As a second controller (address 0x61) this registers with the pump and checks in every 30 s, as a real one
+// does; without the check-ins the pump reports E03. If the pump does not accept it within REGISTER_LIMIT_MS,
+// messages go out from the main controller's address as before 1.4.0, with no check-ins.
+uint8_t my_address = MSG_ID_SECONDARY_REMOTE;
+bool registered = false;
+uint8_t register_step = 0;
+uint32_t register_started = 0;
+uint32_t register_sent = 0;
+uint8_t missed_check_ins = 0;
+const uint32_t REGISTER_LIMIT_MS = 90000;
+const uint32_t REGISTER_RETRY_MS = 1000;
+const uint32_t CHECK_IN_MS = 30000;
+const uint8_t MAX_MISSED_CHECK_INS = 3;
+bool reading_due = false;
+
 uint32_t last_pump_time = 0;
 const uint32_t PUMP_TIMEOUT_MS = 100000;  // it normally sends something every 5 s
 
@@ -164,7 +179,50 @@ SwitchRequest feature_requests[] = {
 bool *const FEATURE_STATES[] = {&frost_protection, &silent_mode, &night_setback, &hotwater_boost, &antibacteria};
 const uint8_t FEATURE_COUNT = 5;
 
-void ToshibaUART::setup() {}
+void ToshibaUART::setup() {
+  if (!this->second_controller_) {
+    my_address = MSG_ID_HEADER_REMOTE;
+    registered = true;
+  }
+}
+
+void ToshibaUART::send_message(const uint8_t *data, int len) {
+  uint8_t out[MAX_COMMAND_LENGTH];
+  memcpy(out, data, len);
+  out[3] = my_address;
+  out[len - 2] = return_checksum(out, len);
+  this->write_array(out, len);
+  this->flush();
+}
+
+// Waits for a gap, so as not to talk over the wall controller or the pump.
+bool ToshibaUART::ready_to_send() { return available() == 0 && reader.quiet(millis()); }
+
+void ToshibaUART::check_registration() {
+  if (my_address != MSG_ID_SECONDARY_REMOTE || last_pump_time == 0 || command_pending)
+    return;
+  const uint32_t now = millis();
+  if (register_started == 0)
+    register_started = now;
+  if (!registered && now - register_started > REGISTER_LIMIT_MS) {
+    ESP_LOGW(TAG, "The pump did not accept a second controller, using the main controller's address");
+    my_address = MSG_ID_HEADER_REMOTE;
+    registered = true;
+    return;
+  }
+  if (now - register_sent < (registered ? CHECK_IN_MS : REGISTER_RETRY_MS) || !ready_to_send())
+    return;
+  if (registered && ++missed_check_ins > MAX_MISSED_CHECK_INS) {
+    ESP_LOGW(TAG, "No answer to the last check-ins, registering again");
+    registered = false;
+    register_step = 0;
+    register_started = now;
+  }
+  const uint8_t *message = INST_REGISTER[registered ? REGISTER_STEPS - 1 : register_step];
+  send_message(message, message[2]);
+  register_sent = now;
+  last_command_time = now;
+}
 
 sensor::Sensor *ToshibaUART::polled_sensor(uint8_t index) {
   switch (index) {
@@ -224,6 +282,8 @@ bool ToshibaUART::check_switch(SwitchRequest &request, bool actual) {
     return false;
   const uint32_t since = millis() - request.sent_time;
   if (!request.sent) {
+    if (!registered)
+      return false;
     if (request.sent_time != 0 && since < request.min_interval_ms)
       return false;
   } else {
@@ -282,8 +342,13 @@ void ToshibaUART::update() {
     this->damaged_messages_sensor_->publish_state(damaged_shown);
   }
 #endif
-  if (command_pending)
+  reading_due = true;
+}
+
+void ToshibaUART::request_reading() {
+  if (!reading_due || !registered || command_pending || queue_head != queue_tail || !ready_to_send())
     return;  // switching comes first
+  reading_due = false;
   bool counter = ++updates_since_counter >= 10;
   if (counter)
     updates_since_counter = 0;
@@ -403,11 +468,10 @@ void ToshibaUART::queue_command(const uint8_t* cmd, int len) {
   bool first_command = (last_command_time == 0);
   bool gap_ok = (now - last_command_time >= MIN_COMMAND_GAP_MS);
 
-  if (queue_empty && !command_pending && (first_command || gap_ok)) {
+  if (queue_empty && !command_pending && registered && ready_to_send() && (first_command || gap_ok)) {
     // Send immediately
     ESP_LOGI(TAG, "Sending command immediately");
-    this->write_array(cmd, len);
-    this->flush();
+    send_message(cmd, len);
     last_command_time = now;
     command_pending = true;
     command_sent_time = now;
@@ -443,8 +507,8 @@ void ToshibaUART::process_command_queue() {
     command_pending = false;
   }
 
-  // Don't send if still waiting for ack
-  if (command_pending) {
+  // Don't send if still waiting for ack, before registering, or while someone else is sending
+  if (command_pending || !registered || !ready_to_send()) {
     return;
   }
 
@@ -461,8 +525,7 @@ void ToshibaUART::process_command_queue() {
   // Send next command
   if (command_queue[queue_head].valid) {
     ESP_LOGI(TAG, "Sending queued command");
-    this->write_array(command_queue[queue_head].data, command_queue[queue_head].length);
-    this->flush();
+    send_message(command_queue[queue_head].data, command_queue[queue_head].length);
     last_command_time = now;
     command_pending = true;
     command_sent_time = now;
@@ -475,8 +538,7 @@ void ToshibaUART::process_command_queue() {
 void ToshibaUART::request_data(uint8_t request_code) {
   INST_REQUEST_DATA[9] = request_code;
   INST_REQUEST_DATA[10] = return_checksum(INST_REQUEST_DATA,sizeof(INST_REQUEST_DATA));
-  this->write_array(INST_REQUEST_DATA,sizeof(INST_REQUEST_DATA));
-  this->flush();
+  send_message(INST_REQUEST_DATA, sizeof(INST_REQUEST_DATA));
 }
 
 
@@ -685,14 +747,14 @@ void ToshibaUART::handle_message(const uint8_t *msg, int msg_len) {
 
     check_switches();
     publish_states();
-  } else if ((msg[3] == 0x80) && (msg[4] == 0xA1)) {
+  } else if ((msg[0] == MSG_ID_PUMP) && (msg[1] == my_address) && (msg[3] == 0x80) && (msg[4] == 0xA1)) {
     // Command acknowledgment received (80:A1)
     if (command_pending) {
       uint32_t response_time = millis() - command_sent_time;
       ESP_LOGI(TAG, "Command acknowledged in %dms", response_time);
       command_pending = false;
     }
-  } else if ((msg[0] == MSG_ID_PUMP) && (msg[1] == MSG_ID_HEADER_REMOTE) && (msg[3] == 0x80) && (msg[4] == 0x5C) && (msg_len >= MIN_SENSOR_LENGTH)) {
+  } else if ((msg[0] == MSG_ID_PUMP) && (msg[1] == my_address) && (msg[3] == 0x80) && (msg[4] == 0x5C) && (msg_len >= MIN_SENSOR_LENGTH)) {
     if (asked_index >= 0) {
       float value = (int16_t) encode_uint16(msg[5], msg[6]) * POLLED[asked_index].scale;
       ESP_LOGD(TAG, "Value 0x%02X = %.1f", POLLED[asked_index].code, value);
@@ -702,12 +764,24 @@ void ToshibaUART::handle_message(const uint8_t *msg, int msg_len) {
         polled->publish_state(value);
       asked_index = -1;
     }
-  } else if ((msg[0] == MSG_ID_PUMP) && (msg[1] == MSG_ID_HEADER_REMOTE) && (msg[3] == 0x80) && (msg[4] == 0xA2)) {
+  } else if ((msg[0] == MSG_ID_PUMP) && (msg[1] == my_address) && (msg[3] == 0x80) && (msg[4] == 0xA2)) {
     if (asked_index >= 0) {
       unavailable[asked_index]++;
       ESP_LOGD(TAG, "Value 0x%02X is not available", POLLED[asked_index].code);
       asked_index = -1;
     }
+  } else if ((msg[0] == MSG_ID_PUMP) && (msg[1] == my_address) && (msg[3] == 0x80) && my_address == MSG_ID_SECONDARY_REMOTE &&
+             (msg[4] == INST_REGISTER[registered ? REGISTER_STEPS - 1 : register_step][7])) {
+    missed_check_ins = 0;
+    if (!registered && ++register_step == REGISTER_STEPS) {
+      registered = true;
+      ESP_LOGI(TAG, "Registered with the pump as the second controller");
+    }
+  } else if ((msg[0] == MSG_ID_PUMP) && (msg[1] == MSG_ID_BROADCAST) && (msg[4] == 0x62) && my_address == MSG_ID_SECONDARY_REMOTE) {
+    ESP_LOGI(TAG, "The pump is starting, registering again");
+    registered = false;
+    register_step = 0;
+    register_started = millis();
   } else if ((msg[0] == MSG_ID_PUMP) && (msg[1] == MSG_ID_BROADCAST) && (msg[4] == 0x29) && (msg_len == 12)) {
     handle_fault(msg[6]);
   }
@@ -735,9 +809,11 @@ void ToshibaUART::read_messages() {
 
 void ToshibaUART::loop() {
   // Process any queued commands (ack-based with 3s timeout fallback)
-  process_command_queue();
-
   read_messages();
+
+  process_command_queue();
+  check_registration();
+  request_reading();
   check_switches();
   check_targets();
   publish_status_text();

@@ -1,4 +1,4 @@
-// frame_reader.h  version 1.0.0  2026-12-28
+// frame_reader.h  version 1.1.0  2026-12-28
 // Collects bytes from the Toshiba bus and hands over only complete, valid messages.
 // No ESPHome dependencies, so tests/ can compile it on a PC.
 //
@@ -18,6 +18,8 @@ class FrameReader {
   static constexpr uint8_t MIN_LENGTH = 10;   // shortest message on the bus
   static constexpr uint8_t MAX_LENGTH = 40;   // longest seen is 28 (0x1C); status is 21 (0x15)
   static constexpr uint32_t STALE_MS = 100;   // silence that means the rest is not coming (a byte takes about 4 ms)
+
+  static constexpr uint32_t QUIET_MS = 60;
 
   // Call next() until it returns false after every push().
   void push(uint8_t byte, uint32_t now) {
@@ -53,6 +55,9 @@ class FrameReader {
     if (this->size_ > 0 && now - this->last_byte_ms_ > STALE_MS)
       this->reject_(this->size_);
   }
+
+  // True when nobody has sent anything for a moment.
+  bool quiet(uint32_t now) const { return this->size_ == 0 && now - this->last_byte_ms_ >= QUIET_MS; }
 
   const uint8_t *frame() const { return this->frame_; }
   uint8_t length() const { return this->length_; }

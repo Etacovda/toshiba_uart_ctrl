@@ -1,4 +1,4 @@
-// toshiba_uart.h  version 1.3.1  2026-12-28
+// toshiba_uart.h  version 1.4.0  2026-12-28
 #pragma once
 
 #include "esphome/core/component.h"
@@ -35,6 +35,16 @@ const uint8_t  MSG_ID_BROADCAST = 0xFF;
 
 // Never send E0:61:.. messages. They are the main wall controller's own, and a second sender of them
 // makes it report E09 (two main controllers), which stops the system. Seen 2026-12-28 with 1.2.0 and 1.3.0.
+// What a real second wall controller sends when it starts (logs_from_uart, 21:48:07), then the last one every 30 s.
+const uint8_t REGISTER_STEPS = 4;
+const uint8_t INST_REGISTER[REGISTER_STEPS][15] = {
+  {0xF0, 0xF0, 0x0A, 0x61, 0x70, 0xE0, 0x41, 0x0D, 0x09, 0xA0},
+  {0xF0, 0xF0, 0x0A, 0x61, 0x70, 0xE0, 0x41, 0x0A, 0x06, 0xA0},
+  {0xF0, 0xF0, 0x0A, 0x61, 0x70, 0xE0, 0x41, 0x0F, 0x0B, 0xA0},
+  {0xF0, 0xF0, 0x0F, 0x61, 0x70, 0xE0, 0x41, 0x0C, 0x81, 0x00, 0x00, 0x48, 0x00, 0xD6, 0xA0},
+};
+
+// send_message() puts in the address this controller is using.
 const uint8_t  INST_ZONE1_ON[11]      = {0xF0, 0xF0, 0x0B, 0x60, 0x70, 0xE0, 0x01, 0x21, 0x03, 0xE0, 0xA0};
 // 0x02 is what the wall controller sends. 0x0A, used before 1.3.0, turned hot water off as well.
 const uint8_t  INST_ZONE1_OFF[11]     = {0xF0, 0xF0, 0x0B, 0x60, 0x70, 0xE0, 0x01, 0x21, 0x02, 0xDF, 0xA0};
@@ -156,6 +166,12 @@ class ToshibaUART : public uart::UARTDevice, public PollingComponent {
     void queue_command(const uint8_t* cmd, int len);
     void process_command_queue();
     void read_messages();
+    void set_second_controller(bool second) { this->second_controller_ = second; }
+    void send_message(const uint8_t *data, int len);
+    bool ready_to_send();
+    void check_registration();
+    void request_reading();
+    bool second_controller_{true};
     void handle_message(const uint8_t *msg, int msg_len);
     void request_switch(SwitchRequest &request, bool state, bool actual);
     bool check_switch(SwitchRequest &request, bool actual);

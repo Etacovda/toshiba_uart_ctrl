@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0, 2026-12-28
+
+- The controller now registers with the pump as the second wall controller (address 0x61) and checks in every 30 s, using the messages a real one was captured sending. Until now it used the main controller's address, 0x60. If the pump does not accept it within 90 s it goes back to 0x60. To turn this off, set `second_controller: false` under `ToshibaUART`.
+- It waits for a gap before sending, so it no longer talks over the wall controller or the pump.
+- Only replies addressed to this controller are taken as replies to it.
+
 ## 1.3.1, 2026-12-28
 
 - Fixes fault E09 (two main wall controllers) caused by 1.2.0 and 1.3.0. They sent `E0:61:31` to confirm changes and `E0:61:29` to ask for the fault code. Only the main wall controller sends `E0:61` messages, so it reported a second one. The fault cycled the water pump, which was another change to confirm, so it repeated. Neither message is sent any more.
